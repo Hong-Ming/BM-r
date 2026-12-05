@@ -45,9 +45,11 @@ function [xopt,fopt,fval] = pgd_linf(Weight, Bias, Cost, Image, Radius, Params)
 %--------------------------------------------------------------------------
 %                      Input checks and clean
 %--------------------------------------------------------------------------
+if nargin < 6, Params = struct(); end
 [Weight, Bias, Cost, Image, Radius, Params, ell] = check_inputs(Weight, Bias, Cost, Image, Radius, Params);
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+if ~isempty(Params.Seed), rng(Params.Seed); end
 % PGD SOLVER OPTIONS
 StagnationLimit = 1e2;  % Terminate if no progress is made after this many iterations
 MaxIterations   = 1e4;  % Terminate if reach this many iterations
@@ -59,7 +61,7 @@ momentum        = 0.9;  % Momentum for SGD
 %--------------------------------------------------------------------------
 %                         Definitions functions
 %--------------------------------------------------------------------------
-ni  = size(Weight{1},2);
+ni = numel(Image);
 ub = min(Params.UB(1:ni),Image+Radius);
 lb = max(Params.LB(1:ni),Image-Radius);
 
