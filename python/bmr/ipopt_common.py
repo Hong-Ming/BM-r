@@ -13,6 +13,24 @@ def default_ipopt_options(max_iter=1000, display=True, extra=None):
     return options
 
 
+# Optional per-iteration diagnostics (set by bench_ipopt_timing.py; None = off, solve unchanged).
+DIAG = None
+
+
+def _record_iteration(problem, iteration, mu, alpha_pr, inf_pr, inf_du):
+    from time import perf_counter
+    row = dict(solve=DIAG["solve"], iter=iteration, t=perf_counter()-DIAG["t0"], mu=mu,
+               alpha_pr=alpha_pr, inf_pr_scaled=inf_pr, inf_du_scaled=inf_du)
+    viol = problem.get_current_violations(scaled=False)
+    if viol is None:
+        raise RuntimeError("get_current_violations(scaled=False) returned None")
+    norm = lambda v: float(np.max(np.abs(v))) if len(v) else 0.
+    row["constr_viol"] = norm(viol["g_violation"])
+    row["dual_inf"] = norm(viol["grad_lag_x"])
+    row["compl"] = max(norm(viol[k]) for k in ("compl_x_L", "compl_x_U", "compl_g"))
+    DIAG["rows"].append(row)
+
+
 def solve_ipopt(x0, lb, ub, cl, cu, obj_fn, grad_fn, con_fn, jac_fn, jac_struct,
                 hess_fn=None, hess_struct=None, ipopt_options=None, warm_start=None,
                 constant_linear=False):
@@ -29,8 +47,11 @@ def solve_ipopt(x0, lb, ub, cl, cu, obj_fn, grad_fn, con_fn, jac_fn, jac_struct,
         def jacobianstructure(self):
             return jac_struct
 
-        def intermediate(self, mode, iteration, obj_val, *args):
+        def intermediate(self, mode, iteration, obj_val, inf_pr=None, inf_du=None, mu=None,
+                         d_norm=None, regu=None, alpha_du=None, alpha_pr=None, *args):
             history[iteration:] = [obj_val]
+            if DIAG is not None:
+                _record_iteration(problem, iteration, mu, alpha_pr, inf_pr, inf_du)
             return True
 
     callbacks = Callbacks()
@@ -46,6 +67,10 @@ def solve_ipopt(x0, lb, ub, cl, cu, obj_fn, grad_fn, con_fn, jac_fn, jac_struct,
     else:
         callbacks.hessian = hess_fn
         callbacks.hessianstructure = lambda: hess_struct
+    if DIAG is not None:
+        DIAG["solve"] += 1
+        options["output_file"] = f"{DIAG['prefix']}_solve{DIAG['solve']}.ipopt.log"
+        options["file_print_level"] = 5
     problem = cyipopt.Problem(len(x0), len(cl), callbacks, lb, ub, cl, cu)
     try:
         if warm_start is not None:

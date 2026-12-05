@@ -17,10 +17,11 @@ def staircase(weight, bias, cost, image, radius, params, norm, full):
     x = np.r_[u, v.ravel(order="F")]
     limit = 1000 if p["MaxIterations"] is None else p["MaxIterations"]
     options = default_ipopt_options(limit, p["Display"], p["IpoptOptions"])
+    lift_options = options | p["LiftIpoptOptions"]
     warm, history = None, []
     for rank in range(rank0, p["MaxSearchRank"]+1):
         model = build_model(*args, p, norm, full, False, rank)
-        x, obj, info, trace = model.solve(x, options, p["Debug"], warm)
+        x, obj, info, trace = model.solve(x, options if rank == rank0 else lift_options, p["Debug"], warm)
         u = x[:nx]
         lam = info["mult_g"]
         s0, mv, dense = model.slack(x, lam)

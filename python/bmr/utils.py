@@ -26,15 +26,16 @@ def check_inputs(weight, bias, cost, image, radius, params=None):
     p = dict(Offset=0., UB=np.full(nx, np.inf), LB=np.full(nx, -np.inf),
              Debug=False, Display=True, MaxIterations=None, Seed=None,
              InitU0=None, InitV0=None, StartSearchRank=ell+1, MaxSearchRank=ell+6,
-             IpoptOptions={}, WarmStartDuals=False)
+             IpoptOptions={}, LiftIpoptOptions={}, WarmStartDuals=False)
     names = {name.lower(): name for name in p}
     for key, value in (params or {}).items():
         name = names.get(key.replace("_", "").lower())
         if name is None:
             raise ValueError(f"Unknown parameter {key}")
         p[name] = value
-    if not isinstance(p["IpoptOptions"], dict):
-        raise ValueError("IpoptOptions must be a dictionary")
+    for key in ("IpoptOptions", "LiftIpoptOptions"):
+        if not isinstance(p[key], dict):
+            raise ValueError(f"{key} must be a dictionary")
     for key in ("Debug", "Display", "WarmStartDuals"):
         if not isinstance(p[key], (bool, np.bool_)):
             raise ValueError(f"{key} must be boolean")
@@ -186,8 +187,8 @@ def _bound_batch(task):
         pair = []
         for cost in (-row, row):
             _, value, info = _lp(W, b, cost, image, radius, p, norm)
-            if info["status"] not in (0, 1):
-                raise RuntimeError(f"IPOPT neuron bound solve returned status {info['status']}")
+            if info["status"] not in (0, 1) or not np.isfinite(value):
+                raise RuntimeError(f"Invalid neuron bound {value}, IPOPT status {info['status']}")
             pair.append(value)
         result.append(pair)
     return result
@@ -213,12 +214,13 @@ def _submit_batches(pool, tasks):
                     os.environ[key] = value
 
 
-def _bounds(W, b, image, radius, do_print, workers, norm):
+def _bounds(W, b, image, radius, do_print, workers, norm, ipopt_options, seed):
     if workers < 1:
         raise ValueError("workers must be positive")
     image = np.asarray(image, dtype=float).ravel(order="F")
     b = [np.asarray(bias, dtype=float).ravel() for bias in b]
-    p = dict(Display=False, LB=np.zeros(len(image)), UB=np.ones(len(image)))
+    p = dict(Display=False, LB=np.zeros(len(image)), UB=np.ones(len(image)),
+             IpoptOptions=ipopt_options or {}, Seed=seed)
     pool = ProcessPoolExecutor(workers, mp_context=get_context("spawn")) if workers > 1 else None
     try:
         for k, (weight, bias) in enumerate(zip(W, b)):
@@ -239,12 +241,12 @@ def _bounds(W, b, image, radius, do_print, workers, norm):
     return p["UB"], p["LB"]
 
 
-def get_bound_l2(W, b, image, radius, do_print=True, workers=10):
-    return _bounds(W, b, image, radius, do_print, workers, "l2")
+def get_bound_l2(W, b, image, radius, do_print=True, workers=10, *, ipopt_options=None, seed=None):
+    return _bounds(W, b, image, radius, do_print, workers, "l2", ipopt_options, seed)
 
 
-def get_bound_linf(W, b, image, radius, do_print=True, workers=10):
-    return _bounds(W, b, image, radius, do_print, workers, "linf")
+def get_bound_linf(W, b, image, radius, do_print=True, workers=10, *, ipopt_options=None, seed=None):
+    return _bounds(W, b, image, radius, do_print, workers, "linf", ipopt_options, seed)
 
 
 def _plot(image, adv, label, attacked):
