@@ -247,6 +247,12 @@ opts.cl = [-inf(nglin+ng,1); zeros(nr,1)];
 opts.cu = [b_lin; zeros(ng+nr,1)];
 opts.ipopt = ipopt_default_options(MaxIterations,Params.Display,Params.IpoptOptions);
 for r = StartSearchRank:MaxSearchRank
+    if r == StartSearchRank+1
+        fields = fieldnames(Params.LiftIpoptOptions);
+        for j = 1:numel(fields)
+            opts.ipopt.(fields{j}) = Params.LiftIpoptOptions.(fields{j});
+        end
+    end
     A_f = [A_lin,sparse(nglin,nx*(r-1))];
     Jblock = [Gpattern; spones(Wmat)+Smat];
     Jpattern = [spones(A_f); repmat(Jblock,1,r)];

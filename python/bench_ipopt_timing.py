@@ -14,11 +14,11 @@ import numpy as np
 from bmr import bm_l2, bm_linf
 from bmr import ipopt_common
 from bmr.mnist import load_dataset, load_model
+from bmr.presets import BM_PRESETS, MONOTONE
 from bmr.utils import get_arguments, initial_activations
 
-MONOTONE = {"mu_strategy": "monotone", "mu_init": 1e-3}
 PRESETS = {
-    "default": {},
+    "default": BM_PRESETS["default"],
     "monotone": {"IpoptOptions": {"mu_strategy": "monotone"}},
     "monotone_mu1e3": {"IpoptOptions": MONOTONE},
     "mehrotra": {"IpoptOptions": {"mehrotra_algorithm": "yes", "mu_strategy": "adaptive"}},
@@ -33,6 +33,9 @@ PRESETS = {
                                     "constr_viol_tol": 1e-3, "compl_inf_tol": 1e-3}},
     "accept_fast": {"IpoptOptions": dict(MONOTONE, tol=1e-5, acceptable_tol=1e-3, acceptable_iter=3)},
 }
+DEFAULT_PRESETS = tuple(PRESETS)
+PRESETS.update(BM_PRESETS)
+
 # image IDs and absolute target digits are zero-based. None means certify offset +1.
 CASES = [("ADV", "l2", 1., 1, 3), ("ADV", "l2", 1., 0, None),
          ("LPD", "l2", 1.3, 0, 3), ("NOR", "l2", .5, 1, 8)]
@@ -116,7 +119,7 @@ def run_case(case, network, presets, seed, outdir, state):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--include-linf", action="store_true")
-    parser.add_argument("--presets", nargs="+", choices=PRESETS, default=list(PRESETS))
+    parser.add_argument("--presets", nargs="+", choices=PRESETS, default=DEFAULT_PRESETS)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--cases", nargs="+", help="substring filters on the case tag, e.g. NOR_l2")
     parser.add_argument("--outdir", default="diag_out")

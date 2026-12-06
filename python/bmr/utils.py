@@ -197,7 +197,7 @@ def _bound_batch(task):
 _spawn_lock = Lock()
 
 
-def _submit_batches(pool, tasks):
+def submit_single_threaded(pool, fn, tasks):
     # Spawned processes import BLAS before executor initializers run. Set these
     # only while submitting work that may launch new workers.
     keys = ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS", "BLIS_NUM_THREADS")
@@ -205,7 +205,7 @@ def _submit_batches(pool, tasks):
         previous = {key: os.environ.get(key) for key in keys}
         try:
             os.environ.update(dict.fromkeys(keys, "1"))
-            return [pool.submit(_bound_batch, task) for task in tasks]
+            return [pool.submit(fn, task) for task in tasks]
         finally:
             for key, value in previous.items():
                 if value is None:
@@ -227,7 +227,7 @@ def _bounds(W, b, image, radius, do_print, workers, norm, ipopt_options, seed):
             chunks = np.array_split(weight, min(workers, len(weight)))
             tasks = [(W[:k], b[:k], image, radius, p, norm, rows) for rows in chunks]
             if pool:
-                batches = [future.result() for future in _submit_batches(pool, tasks)]
+                batches = [future.result() for future in submit_single_threaded(pool, _bound_batch, tasks)]
             else:
                 batches = list(map(_bound_batch, tasks))
             upper, lower = np.concatenate(batches).T

@@ -1,7 +1,9 @@
 """Benchmark protocol checks with synthetic margins and a solver-free rank lift."""
+from concurrent.futures import Future
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase, main
 from unittest.mock import patch
@@ -24,7 +26,8 @@ class PaperProtocol(TestCase):
         self.b = [np.array([1., -.1, .3]), rng.normal(size=10)]
         self.image = np.array([0., .2, .9, 1.])
         self.args = SimpleNamespace(mode="bm", pgd_protocol="repository", workers=1, seed=3,
-                                    ipopt_options={}, warm_start_duals=False, no_early_stop=False)
+                                    ipopt_options={}, warm_start_duals=False, no_early_stop=False,
+                                    skip_attacked=True, certify=list(range(1, 10)), class_workers=1)
 
     def test_targets_and_projection(self):
         seeds = range(1, 10)
@@ -60,6 +63,17 @@ class PaperProtocol(TestCase):
             self.assertEqual(run()["status"], "not_robust")
             bm.assert_not_called()
             bounds.assert_not_called()
+            self.args.skip_attacked = False
+            self.args.certify = [1, 2]
+            bm.reset_mock()
+            self.assertEqual(run()["status"], "not_robust")
+            self.assertEqual(bm.call_count, 2)
+            margins[-1] = 1
+            self.assertEqual(run()["status"], "unknown")
+            self.args.skip_attacked = True
+            self.args.certify = list(range(1, 10))
+            bm.reset_mock()
+            bounds.reset_mock()
             margins[-1] = 0
             self.assertEqual(run()["status"], "unknown")
             self.assertEqual(bm.call_count, 3)
@@ -79,6 +93,21 @@ class PaperProtocol(TestCase):
             self.assertAlmostEqual(summary["mean_pgd"], 7/9)
 
 
+    def test_early_stop_finishes_launched_batch(self):
+        def submit(pool, worker, targets):
+            futures = []
+            for target in targets:
+                future = Future()
+                future.set_result(dict(status=0, lb=float(target), bm=1., epsilon_gap=0., epsilon_feas=0.))
+                futures.append(future)
+            return futures
+
+        with patch.object(paper, "submit_single_threaded", side_effect=submit) as launch:
+            results = list(paper.class_results([1, 0, 2, 3], 2, early_stop=True))
+        self.assertEqual([row["lb"] for row in results], [1., 0.])
+        launch.assert_called_once()
+
+
 class TimingProtocol(TestCase):
     def test_preset_initialization_and_target(self):
         W = [np.eye(2), np.arange(20.).reshape(10, 2)]
@@ -89,10 +118,11 @@ class TimingProtocol(TestCase):
         for target, expected in ((3, 3), (None, 8)):
             with patch.object(timing, "bm_l2", return_value=result) as solver, \
                  patch.object(timing, "initial_activations", return_value=(np.ones(4), 1.)) as pgd, \
-                 redirect_stdout(StringIO()):
-                timing.run_case(("ADV", "l2", 1., 0, target), network, PRESETS, seed=19)
+                 redirect_stdout(StringIO()), TemporaryDirectory() as outdir:
+                timing.run_case(("ADV", "l2", 1., 0, target), network, PRESETS, seed=19,
+                                outdir=outdir, state={"cpu": 0., "cap": 100.})
             pgd.assert_called_once()
-            self.assertEqual(solver.call_count, 7)
+            self.assertEqual(solver.call_count, len(PRESETS))
             initial = solver.call_args_list[0].args[-1]
             for call in solver.call_args_list:
                 np.testing.assert_array_equal(call.args[2], W[-1][7]-W[-1][expected])
@@ -106,16 +136,28 @@ class TimingProtocol(TestCase):
             return x, 0., dict(mult_g=np.zeros(len(model.cu)), mult_x_L=np.ones(len(x)),
                                mult_x_U=np.ones(len(x)), status=0), np.zeros(2)
 
-        params = dict(PRESETS["warm_tight"], Display=False, Seed=0, InitU0=[.1, .1],
-                      LB=[0., 0.], UB=[1., 1.], MaxSearchRank=3)
-        with patch("bmr._relaxation.Relaxation.solve", solve), \
-             patch("bmr._staircase.min_eigenpair_syz", return_value=(-.1, np.ones(3))):
-            bm_l2([np.ones((1,1))], [[0.]], [1.], [.1], .1, params)
-        self.assertEqual([o["mu_init"] for o, _ in calls], [1e-3, 1e-6])
-        self.assertNotIn("warm_start_init_point", calls[0][0])
-        self.assertIsNone(calls[0][1])
-        self.assertEqual(calls[1][0]["warm_start_init_point"], "yes")
-        np.testing.assert_array_equal(calls[1][1]["zl"], [1, 1, 1, 1, 0, 0])
+        for preset, mu in (("warm_tight", 1e-6), ("monotone_warm_lift", 1e-3),
+                           ("monotone_small_mu", 1e-3)):
+            calls.clear()
+            params = dict(PRESETS[preset], Display=False, Seed=0, InitU0=[.1, .1],
+                          LB=[0., 0.], UB=[1., 1.], MaxSearchRank=3)
+            with patch("bmr._relaxation.Relaxation.solve", solve), \
+                 patch("bmr._staircase.min_eigenpair_syz", return_value=(-.1, np.ones(3))):
+                bm_l2([np.ones((1,1))], [[0.]], [1.], [.1], .1, params)
+            self.assertEqual([o["mu_init"] for o, _ in calls], [1e-3, mu])
+            self.assertNotIn("warm_start_init_point", calls[0][0])
+            self.assertIsNone(calls[0][1])
+            options, warm = calls[1]
+            if preset != "warm_tight":
+                self.assertFalse(any(key.startswith("warm_start_") and "push" in key for key in options))
+            if preset == "monotone_small_mu":
+                self.assertIsNone(warm)
+                self.assertNotIn("warm_start_init_point", options)
+            else:
+                if preset == "warm_tight":
+                    self.assertEqual(options["warm_start_init_point"], "yes")
+                self.assertIsNotNone(warm)
+                np.testing.assert_array_equal(warm["zl"], [1, 1, 1, 1, 0, 0])
 
 
 if __name__ == "__main__":

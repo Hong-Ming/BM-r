@@ -1,7 +1,9 @@
 function result = bench_paper(norm_name, mode, model, radius, max_images, opts)
 % Run one paper setting on the first max_images correctly classified images.
 % result = bench_paper('l2','bm','ADV-MNIST',1.0,10)
-% Optional opts fields: Seed, PgdProtocol, NoEarlyStop, WarmStartDuals, IpoptOptions.
+% ClassWorkers defaults to 9. Set it to 1 for serial execution.
+% SkipAttacked defaults to true. NoEarlyStop defaults to true (finish all targets).
+% Preset accepts default, monotone_small_mu or monotone_warm_lift.
 % Result image_id and target use Python's zero-based numbering.
 if nargin < 5, max_images = 1000; end
 if nargin < 6, opts = struct(); end
@@ -14,27 +16,45 @@ if ~isfield(opts,'PgdProtocol')
 end
 assert(any(strcmp(opts.PgdProtocol,{'repository','fast'})), 'Unknown PGD protocol');
 if ~isfield(opts,'Seed'), opts.Seed = 0; end
-if ~isfield(opts,'NoEarlyStop'), opts.NoEarlyStop = false; end
+if ~isfield(opts,'NoEarlyStop'), opts.NoEarlyStop = true; end
 if ~isfield(opts,'WarmStartDuals'), opts.WarmStartDuals = false; end
 if ~isfield(opts,'IpoptOptions'), opts.IpoptOptions = struct(); end
+if ~isfield(opts,'SkipAttacked'), opts.SkipAttacked = true; end
+if ~isfield(opts,'ClassWorkers'), opts.ClassWorkers = 9; end
+if ~isfield(opts,'Certify'), opts.Certify = 1:9; end
+if ~isfield(opts,'FirstImage'), opts.FirstImage = 0; end
+if ~isfield(opts,'Preset'), opts.Preset = 'default'; end
+if ~isfield(opts,'LiftIpoptOptions'), opts.LiftIpoptOptions = struct(); end
+assert(isscalar(opts.ClassWorkers) && ismember(opts.ClassWorkers,1:9));
+assert(isscalar(opts.FirstImage) && opts.FirstImage >= 0 && fix(opts.FirstImage)==opts.FirstImage);
+assert(isvector(opts.Certify) && ~isempty(opts.Certify) && all(ismember(opts.Certify,1:9)) ...
+    && numel(unique(opts.Certify))==numel(opts.Certify));
+assert(any(strcmp(opts.Preset,{'default','monotone_small_mu','monotone_warm_lift'})));
+if ~strcmp(opts.Preset,'default')
+    if ~isfield(opts.IpoptOptions,'mu_strategy'), opts.IpoptOptions.mu_strategy = 'monotone'; end
+    if ~isfield(opts.IpoptOptions,'mu_init'), opts.IpoptOptions.mu_init = 1e-3; end
+end
+if strcmp(opts.Preset,'monotone_warm_lift'), opts.WarmStartDuals = true; end
 root = fileparts(mfilename('fullpath'));
 addpath(fullfile(root,'MNIST'),fullfile(root,'utils'));
 if any(strcmp(model,{'ADV','LPD','NOR'})), model = [model,'-MNIST']; end
 [W,b] = load_model(model);
 [X,y] = load_dataset(W,b);
-n = min(max_images,numel(y));
+n = min(max_images,numel(y)-opts.FirstImage);
+assert(n>0,'FirstImage outside correctly classified subset');
 pgd = str2func(['pgd_',norm_name]);
 get_bound = str2func(['get_bound_',norm_name]);
-if ~strcmp(mode,'pgd'), solver = str2func([mode,'_',norm_name]); end
+if ~strcmp(mode,'pgd'), solver = [mode,'_',norm_name]; end
 
-result = struct('model',model,'norm',norm_name,'mode',mode,'radius',radius, ...
+result = struct('options',opts,'model',model,'norm',norm_name,'mode',mode,'radius',radius, ...
                 'pgd_protocol',opts.PgdProtocol,'seed',opts.Seed,'robust',0,'unknown',0,'not_robust',0);
 start = tic;
-for i = 1:n
+for index = 1:n
+    i = index + opts.FirstImage;
     image_start = tic;
     rows = repmat(struct('certify',0,'target',0,'pgd',NaN,'bm',[], ...
         'lb',[],'ranks',[],'iters',[],'total_iters',0,'epsilon_feas',[],'epsilon_gap',[], ...
-        'status',[]),1,9);
+        'status',[],'wall_s',[]),1,9);
     inputs = cell(1,9);
     for j = 1:9
         [w,bias,c,x,p] = get_arguments(W,b,X,y,i,j);
@@ -54,44 +74,48 @@ for i = 1:n
         end
         p.InitU0 = vertcat(layers{:});
         p.IpoptOptions = opts.IpoptOptions;
+        p.LiftIpoptOptions = opts.LiftIpoptOptions;
         p.WarmStartDuals = opts.WarmStartDuals;
         inputs{j} = {w,bias,c,x,radius,p};
     end
+    pgd_wall_s = toc(image_start);
     assert(all(isfinite([rows.pgd])), 'Nonfinite PGD margin');
+    attacked = min([rows.pgd]) < 0;
     status = 'unknown';
-    if min([rows.pgd]) < 0
-        status = 'not_robust';
-    elseif ~strcmp(mode,'pgd')
-        use_full = strcmp(mode,'bm_full');
-        if use_full
+    if attacked, status = 'not_robust'; end
+    if ~strcmp(mode,'pgd') && ~(attacked && opts.SkipAttacked)
+        if strcmp(mode,'bm_full')
             bound_params = struct('IpoptOptions',opts.IpoptOptions,'Seed',opts.Seed+9*(i-1)+1);
             [ub,lb] = get_bound(w,bias,x,radius,false,bound_params);
-        end
-        status = 'robust';
-        for j = 1:9
-            args = inputs{j};
-            if use_full
-                args{6}.UB = ub;
-                args{6}.LB = lb;
+            for j = opts.Certify(:)'
+                inputs{j}{6}.UB = ub;
+                inputs{j}{6}.LB = lb;
             end
-            [~,lower,f,h] = solver(args{:});
-            rows(j).lb = lower;
-            rows(j).bm = f.bm;
-            rows(j).status = f.status;
-            rows(j).ranks = cellfun(@(entry) entry.r,h);
-            rows(j).iters = cellfun(@(entry) entry.iter,h);
-            rows(j).total_iters = sum(rows(j).iters);
-            rows(j).epsilon_feas = f.epsilon_feas;
-            rows(j).epsilon_gap = f.epsilon_gap;
-            if ~any(f.status == [0,1]) || ~all(isfinite([lower,f.bm,f.epsilon_feas,f.epsilon_gap])) || lower <= 0
-                status = 'unknown';
+        end
+        certified = numel(opts.Certify)==9;
+        for first = 1:opts.ClassWorkers:numel(opts.Certify)
+            ids = opts.Certify(first:min(first+opts.ClassWorkers-1,numel(opts.Certify)));
+            batch = bm_class_batch(solver,inputs(ids),opts.ClassWorkers);
+            failed = false;
+            for k = 1:numel(ids)
+                row = batch{k};
+                fields = fieldnames(row);
+                for f = 1:numel(fields)
+                    rows(ids(k)).(fields{f}) = row.(fields{f});
+                end
+                failed = failed || ~any(row.status == [0 1]) || row.lb <= 0 ...
+                    || ~all(isfinite([row.lb,row.bm,row.epsilon_feas,row.epsilon_gap]));
+            end
+            if failed
+                certified = false;
                 if ~opts.NoEarlyStop, break; end
             end
         end
+        if certified && ~attacked, status = 'robust'; end
     end
     result.(status) = result.(status)+1;
-    result.images(i) = struct('image_id',i-1,'label',y(i),'status',status, ...
-                              'wall_s',toc(image_start),'classes',rows);
+    result.images(index) = struct('image_id',i-1,'label',y(i),'status',status, ...
+                              'pgd_wall_s',pgd_wall_s,'wall_s',toc(image_start),'classes',rows);
 end
 result.wall_s = toc(start);
 result.mean_wall_s = mean([result.images.wall_s]);

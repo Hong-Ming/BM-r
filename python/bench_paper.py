@@ -2,6 +2,8 @@
 import argparse
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
+from contextlib import nullcontext
+from multiprocessing import get_context
 import json
 import os
 from pathlib import Path
@@ -15,7 +17,8 @@ import numpy as np
 
 import bmr
 from bmr.mnist import load_dataset, load_model
-from bmr.utils import get_arguments, get_bound_l2, get_bound_linf
+from bmr.presets import BM_PRESETS
+from bmr.utils import get_arguments, get_bound_l2, get_bound_linf, submit_single_threaded
 
 
 RADII = {
@@ -107,10 +110,11 @@ def finite(value):
 
 
 def solve_class(solver, W, b, image, label, offset, radius, params):
+    start = perf_counter()
     w, bias, cost, x, p = get_arguments(W, b, image[:, None], [label], 0, offset)
     _, lb, fopt, history = solver(w, bias, cost, x, radius, p | params)
     iterations = [int(h["iter"]) for h in history]
-    return dict(status=int(fopt["status"]), bm=finite(fopt["bm"]), lb=finite(lb),
+    return dict(wall_s=perf_counter()-start, status=int(fopt["status"]), bm=finite(fopt["bm"]), lb=finite(lb),
                 epsilon_feas=finite(fopt["epsilon_feas"]), epsilon_gap=finite(fopt["epsilon_gap"]),
                 ranks=[int(h["r"]) for h in history], iters=iterations, total_iters=sum(iterations))
 
@@ -119,12 +123,34 @@ def successful(row):
     return row["status"] in (0, 1) and all(row[k] is not None for k in ("bm", "lb", "epsilon_feas", "epsilon_gap"))
 
 
+def _solve_task(task):
+    return solve_class(*task)
+
+
+def class_results(tasks, workers, early_stop):
+    """Finish every launched solve. With early stopping, skip subsequent batches."""
+    width = min(workers, len(tasks))
+    executor = ProcessPoolExecutor(width, mp_context=get_context("spawn")) if width > 1 else nullcontext()
+    with executor as pool:
+        for first in range(0, len(tasks), width):
+            batch = tasks[first:first+width]
+            if pool is None:
+                results = [_solve_task(batch[0])]
+            else:
+                futures = submit_single_threaded(pool, _solve_task, batch)
+                results = [future.result() for future in futures]
+            yield from results
+            if early_stop and any(not successful(r) or r["lb"] <= 0 for r in results):
+                break
+
+
 def run_image(item, *, W, b, radius, norm, args):
     start = perf_counter()
     i, image, label = item
     label = int(label)
     seeds = [args.seed + 9*i + j for j in range(1, 10)]
     points, margins = attacks(W, b, image, label, radius, norm, seeds, args.pgd_protocol)
+    pgd_wall = perf_counter()-start
     if not np.all(np.isfinite(margins)):
         raise ValueError(f"Nonfinite PGD margin on image {i}")
     attacked = bool(min(margins) < 0)
@@ -132,11 +158,11 @@ def run_image(item, *, W, b, radius, norm, args):
             for j in range(1, 10)]
     if args.mode in ("bm", "bm_full"):
         for row in rows:
-            row.update(status=None, bm=None, lb=None, epsilon_feas=None, epsilon_gap=None,
+            row.update(wall_s=None, status=None, bm=None, lb=None, epsilon_feas=None, epsilon_gap=None,
                        ranks=[], iters=[], total_iters=0)
     status = "not_robust" if attacked else "unknown"
     tight = args.mode == "tightness"
-    if tight or (args.mode != "pgd" and not attacked):
+    if tight or (args.mode != "pgd" and not (attacked and args.skip_attacked)):
         methods = ("bm", "bm_full") if tight else (args.mode,)
         for method in methods:
             bounds = {}
@@ -145,23 +171,26 @@ def run_image(item, *, W, b, radius, norm, args):
                 ub, lb = fn(W[:-1], b[:-1], image, radius, do_print=False, workers=args.workers,
                             ipopt_options=args.ipopt_options, seed=seeds[0])
                 bounds.update(UB=ub, LB=lb)
-            certified = True
+            certified = len(args.certify) == 9
             solver = getattr(bmr, method+"_"+norm)
-            for j, row in enumerate(rows):
+            tasks = []
+            for offset in args.certify:
+                j = offset-1
                 p = dict(bounds, Display=False, Seed=seeds[j], IpoptOptions=args.ipopt_options,
                          WarmStartDuals=args.warm_start_duals, InitU0=activations(W, b, points[j]))
-                result = solve_class(solver, W, b, image, label, j+1, radius, p)
+                tasks.append((solver, W, b, image, label, offset, radius, p))
+            results = class_results(tasks, args.class_workers, not tight and not args.no_early_stop)
+            for result, offset in zip(results, args.certify):
+                row = rows[offset-1]
                 if tight:
                     row[method] = result
                 else:
                     row.update(result)
                 if not successful(result) or result["lb"] <= 0:
                     certified = False
-                    if not tight and not args.no_early_stop:
-                        break
             if certified and not attacked:
                 status = "robust"
-    return dict(image_id=i, label=label, wall_s=perf_counter()-start, status=status, classes=rows)
+    return dict(image_id=i, label=label, pgd_wall_s=pgd_wall, wall_s=perf_counter()-start, status=status, classes=rows)
 
 
 def summarize(images, tight):
@@ -173,7 +202,7 @@ def summarize(images, tight):
         rows = [row for im in images for row in im["classes"]]
         summary["mean_pgd"] = float(np.mean([r["pgd"] for r in rows]))
         for method in ("bm", "bm_full"):
-            solved = [r[method]["lb"] for r in rows if successful(r[method])]
+            solved = [r[method]["lb"] for r in rows if method in r and successful(r[method])]
             summary[method+"_successful_classes"] = len(solved)
             summary["mean_"+method+"_lb"] = float(np.mean(solved)) if len(solved) == len(rows) else None
     return summary
@@ -189,9 +218,11 @@ def image_results(run, items, count, args):
 
 
 def run_setting(W, b, X, y, model, norm, radius, args, report):
-    count = min(args.max_images, len(y))
+    count = min(args.max_images, len(y)-args.first_image)
+    if count < 1:
+        raise ValueError("first image outside correctly classified subset")
     start = perf_counter()
-    items = ((i, X[:, i], y[i]) for i in range(count))
+    items = ((i, X[:, i], y[i]) for i in range(args.first_image, args.first_image+count))
     run = partial(run_image, W=W, b=b, radius=radius, norm=norm, args=args)
     images = []
     setting = dict(model=model+"-MNIST", norm=norm, radius=radius, images=images)
@@ -227,10 +258,27 @@ def main():
     p.add_argument("--workers", type=int, default=1, help="image workers for PGD/BM or bound workers for BM-Full")
     p.add_argument("--ipopt-options", type=json.loads, default={}, help="JSON object of IPOPT overrides (BM and neuron-bound solves)")
     p.add_argument("--warm-start-duals", action="store_true")
-    p.add_argument("--no-early-stop", action="store_true")
+    p.add_argument("--early-stop", action=argparse.BooleanOptionalAction, default=False,
+                   help="skip later batches after a failed certificate")
+    p.add_argument("--skip-attacked", action=argparse.BooleanOptionalAction, default=True)
+    p.add_argument("--class-workers", type=int, default=9, help="BM processes per image (1 for serial)")
+    p.add_argument("--certify", type=int, nargs="+", default=list(range(1, 10)), help="BM target offsets")
+    p.add_argument("--first-image", type=int, default=0, help="zero-based correctly classified image index")
+    p.add_argument("--preset", choices=BM_PRESETS, default="default")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", type=Path, default=Path("results.json"))
     args = p.parse_args()
+    if not 1 <= args.class_workers <= 9 or args.first_image < 0:
+        p.error("class-workers must be 1..9 and first-image nonnegative")
+    if len(set(args.certify)) != len(args.certify) or not set(args.certify) <= set(range(1, 10)):
+        p.error("certify offsets must be distinct and in 1..9")
+    if args.mode == "bm" and args.workers > 1 and args.class_workers > 1:
+        p.error("choose image-level or class-level parallelism")
+    if args.mode == "tightness":
+        if len(args.certify) != 9:
+            p.error("tightness averages require all nine targets")
+        args.skip_attacked = args.early_stop = False
+    args.no_early_stop = not args.early_stop
     if args.pgd_protocol is None:
         args.pgd_protocol = "fast" if args.mode == "pgd" else "repository"
     args.models = model_names(args.models)
@@ -240,6 +288,9 @@ def main():
         p.error("image and worker counts must be positive and seed nonnegative")
     if not isinstance(args.ipopt_options, dict) or not set(args.models) <= RADII["l2"].keys():
         p.error("expected an IPOPT options object and models ADV, LPD or NOR")
+    preset = BM_PRESETS[args.preset]
+    args.ipopt_options = preset.get("IpoptOptions", {}) | args.ipopt_options
+    args.warm_start_duals |= preset.get("WarmStartDuals", False)
     if args.radii:
         try:
             args.radii = [float(r) for group in args.radii for r in group.split(",")]
