@@ -16,6 +16,7 @@ for variable in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
 import numpy as np
 
 import bmr
+from bmr import ipopt_common
 from bmr.mnist import load_dataset, load_model
 from bmr.presets import BM_PRESETS
 from bmr.utils import get_arguments, get_bound_l2, get_bound_linf, submit_single_threaded
@@ -112,7 +113,11 @@ def finite(value):
 def solve_class(solver, W, b, image, label, offset, radius, params):
     start = perf_counter()
     w, bias, cost, x, p = get_arguments(W, b, image[:, None], [label], 0, offset)
+    diag_prefix = params.pop("DiagPrefix", None)
+    if diag_prefix:  # optional per-solve IPOPT logs (print_level 5) via the existing DIAG mechanism
+        ipopt_common.DIAG = dict(rows=[], solve=0, t0=perf_counter(), prefix=diag_prefix)
     _, lb, fopt, history = solver(w, bias, cost, x, radius, p | params)
+    ipopt_common.DIAG = None
     iterations = [int(h["iter"]) for h in history]
     return dict(wall_s=perf_counter()-start, status=int(fopt["status"]), bm=finite(fopt["bm"]), lb=finite(lb),
                 epsilon_feas=finite(fopt["epsilon_feas"]), epsilon_gap=finite(fopt["epsilon_gap"]),
@@ -176,7 +181,7 @@ def run_image(item, *, W, b, radius, norm, args):
             tasks = []
             for offset in args.certify:
                 j = offset-1
-                p = dict(bounds, Display=False, Seed=seeds[j], IpoptOptions=args.ipopt_options,
+                p = dict(bounds, Display=False, DiagPrefix=args.diag_prefix, Seed=seeds[j], IpoptOptions=args.ipopt_options,
                          WarmStartDuals=args.warm_start_duals, InitU0=activations(W, b, points[j]))
                 tasks.append((solver, W, b, image, label, offset, radius, p))
             results = class_results(tasks, args.class_workers, not tight and not args.no_early_stop)
@@ -266,6 +271,7 @@ def main():
     p.add_argument("--first-image", type=int, default=0, help="zero-based correctly classified image index")
     p.add_argument("--preset", choices=BM_PRESETS, default="default")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--diag-prefix", help="write per-solve IPOPT logs to PREFIX_solveK.ipopt.log")
     p.add_argument("--out", type=Path, default=Path("results.json"))
     args = p.parse_args()
     if not 1 <= args.class_workers <= 9 or args.first_image < 0:
