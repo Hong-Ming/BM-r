@@ -31,6 +31,8 @@ PRESETS = {
     # IPOPT termination matched to knitro.opt (feastol_abs = opttol_abs = 1e-3); diagnostic only.
     "knitro_abs": {"IpoptOptions": {"tol": 1e-3, "dual_inf_tol": 1e-3,
                                     "constr_viol_tol": 1e-3, "compl_inf_tol": 1e-3}},
+    "adaptive_probing": {"IpoptOptions": {"mu_strategy": "adaptive", "mu_oracle": "probing"}},
+    "adaptive_loqo": {"IpoptOptions": {"mu_strategy": "adaptive", "mu_oracle": "loqo"}},
     "accept_fast": {"IpoptOptions": dict(MONOTONE, tol=1e-5, acceptable_tol=1e-3, acceptable_iter=3)},
 }
 DEFAULT_PRESETS = tuple(PRESETS)
