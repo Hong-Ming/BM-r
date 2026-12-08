@@ -3,7 +3,11 @@ import numpy as np
 
 from ._relaxation import build_model
 from .ipopt_common import default_ipopt_options, min_eigenpair_syz
+from .presets import BM_PRESETS
 from .utils import check_inputs, initial_activations
+
+
+FEAS_TOL = 1e-6
 
 
 def staircase(weight, bias, cost, image, radius, params, norm, full):
@@ -14,7 +18,41 @@ def staircase(weight, bias, cost, image, radius, params, norm, full):
     v = p["InitV0"]
     if v is None:
         v = 1e-10*rng.standard_normal((nx, rank0-1))
-    x = np.r_[u, v.ravel(order="F")]
+    x0 = np.r_[u, v.ravel(order="F")]
+    primary = _attempt(args, p, norm, full, x0.copy(), pgd, nx)
+    first = _summary(primary)
+    selected = primary
+    name = p["FallbackPreset"]
+    attempts = [first]
+    winner = "primary"
+    if (name is not None and first["ranks"][-1] == p["MaxSearchRank"]
+            and first["epsilon_feas"] > FEAS_TOL):
+        preset = BM_PRESETS[name]
+        retry_params = dict(p, IpoptOptions=preset.get("IpoptOptions", {}),
+                            LiftIpoptOptions=preset.get("LiftIpoptOptions", {}),
+                            WarmStartDuals=preset.get("WarmStartDuals", False))
+        retry = _attempt(args, retry_params, norm, full, x0, pgd, nx)
+        second = _summary(retry)
+        attempts.append(second)
+        lb, other = first["lb"], second["lb"]
+        tighter = np.isfinite(other) and (not np.isfinite(lb) or other > lb)
+        smaller_rank_tie = other == lb and second["ranks"][-1] < first["ranks"][-1]
+        if tighter or smaller_rank_tie:
+            selected, winner = retry, "fallback"
+    selected[2].update(fallback_ran=len(attempts) == 2, fallback_preset=name or "",
+                       selected_attempt=winner, attempts=attempts)
+    return selected
+
+
+def _summary(result):
+    _, lb, f, history = result
+    return dict(lb=float(lb), ranks=[int(h["r"]) for h in history],
+                iters=[int(h["iter"]) for h in history], status=int(f["status"]),
+                epsilon_feas=float(f["epsilon_feas"]))
+
+
+def _attempt(args, p, norm, full, x, pgd, nx):
+    rank0 = p["StartSearchRank"]
     limit = 1000 if p["MaxIterations"] is None else p["MaxIterations"]
     options = default_ipopt_options(limit, p["Display"], p["IpoptOptions"])
     lift_options = options | p["LiftIpoptOptions"]
@@ -42,7 +80,7 @@ def staircase(weight, bias, cost, image, radius, params, norm, full):
         if p["Display"]:
             model.report_kkt(x, lam)
             print(f"rank {rank}, objective {obj:.10g}, bound {lower:.10g}, gap {gap:.3g}")
-        if feas <= 1e-6 or rank == p["MaxSearchRank"]:
+        if feas <= FEAS_TOL or rank == p["MaxSearchRank"]:
             break
         x = np.r_[x, 0.01*(eigvec[0]*u+eigvec[1:])]
         if p["WarmStartDuals"]:

@@ -27,7 +27,7 @@ class PaperProtocol(TestCase):
         self.image = np.array([0., .2, .9, 1.])
         self.args = SimpleNamespace(mode="bm", pgd_protocol="repository", workers=1, seed=3,
                                     ipopt_options={}, warm_start_duals=False, no_early_stop=False,
-                                    skip_attacked=True, certify=list(range(1, 10)), class_workers=1)
+                                    diag_prefix=None, fallback_preset=None, skip_attacked=True, certify=list(range(1, 10)), class_workers=1)
 
     def test_targets_and_projection(self):
         seeds = range(1, 10)
@@ -106,6 +106,64 @@ class PaperProtocol(TestCase):
             results = list(paper.class_results([1, 0, 2, 3], 2, early_stop=True))
         self.assertEqual([row["lb"] for row in results], [1., 0.])
         launch.assert_called_once()
+
+
+class StaircaseFallback(TestCase):
+    def test_retry_factors_options_and_winner(self):
+        params = dict(StartSearchRank=2, MaxSearchRank=2, Display=False,
+                      UB=[1., 1.], LB=[0., 0.], InitU0=[.2, .2],
+                      WarmStartDuals=True, IpoptOptions={"mu_strategy": "monotone", "mu_init": .001},
+                      LiftIpoptOptions={"warm_start_bound_push": 1e-9}, fallback_preset="adaptive_loqo")
+        for retry_obj in (-100., 100.):
+            calls = []
+            def solve(model, x, options, debug, warm):
+                calls.append((x.copy(), options, warm))
+                # Mutate the input to verify the retry has an independent starting point.
+                x[0] = len(calls)
+                return x, (0. if len(calls) == 1 else retry_obj), dict(
+                    mult_g=np.zeros(len(model.cu)), status=0), np.arange(1+len(calls))
+
+            with patch("bmr._relaxation.Relaxation.solve", solve), \
+                 patch("bmr._staircase.min_eigenpair_syz", return_value=(-.1, np.ones(3))):
+                U, lb, f, h = bm_l2([np.ones((1, 1))], [[0.]], [1.], [.2], .1, params)
+            self.assertTrue(f["fallback_ran"])
+            self.assertEqual(f["fallback_preset"], "adaptive_loqo")
+            self.assertEqual(len(calls), 2)
+            np.testing.assert_array_equal(calls[0][0], calls[1][0])
+            self.assertEqual([warm for _, _, warm in calls], [None, None])
+            self.assertEqual(calls[0][1]["mu_strategy"], "monotone")
+            self.assertEqual(calls[1][1]["mu_oracle"], "loqo")
+            self.assertNotIn("mu_init", calls[1][1])
+            self.assertNotIn("warm_start_bound_push", calls[1][1])
+            first, second = f["attempts"]
+            self.assertEqual((first["ranks"], second["ranks"]), ([2], [2]))
+            self.assertEqual((first["iters"], second["iters"]), ([1], [2]))
+            self.assertEqual(lb, max(first["lb"], second["lb"]))
+            won = retry_obj > 0
+            self.assertEqual(f["selected_attempt"], "fallback" if won else "primary")
+            self.assertEqual(U[1, 0], 2 if won else 1)
+            self.assertEqual(h[0]["iter"], 2 if won else 1)
+            self.assertEqual(f["bm"], retry_obj if won else 0.)
+
+    def test_ties_and_retry_condition(self):
+        def result(ranks, feas):
+            return None, 1., dict(status=0, epsilon_feas=feas), [dict(r=r, iter=1) for r in ranks]
+
+        for preset, feas, second_ranks, expected in (
+                ("adaptive_loqo", .01, [2], "fallback"),
+                ("adaptive_loqo", .01, [2, 3], "primary"),
+                ("adaptive_loqo", 1e-6, None, "primary"),
+                (None, .01, None, "primary")):
+            outcomes = [result([2, 3], feas)]
+            if second_ranks:
+                outcomes.append(result(second_ranks, 0.))
+            with patch("bmr._staircase._attempt", side_effect=outcomes) as attempt:
+                _, _, f, _ = bm_l2([np.ones((1, 1))], [[0.]], [1.], [.2], .1,
+                                    dict(InitU0=[.2, .2], MaxSearchRank=3, FallbackPreset=preset))
+            self.assertEqual(attempt.call_count, len(outcomes))
+            self.assertEqual(len(f["attempts"]), len(outcomes))
+            self.assertEqual(f["fallback_ran"], second_ranks is not None)
+            self.assertEqual(f["selected_attempt"], expected)
 
 
 class TimingProtocol(TestCase):

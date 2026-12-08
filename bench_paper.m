@@ -3,7 +3,7 @@ function result = bench_paper(norm_name, mode, model, radius, max_images, opts)
 % result = bench_paper('l2','bm','ADV-MNIST',1.0,10)
 % ClassWorkers defaults to 9. Set it to 1 for serial execution.
 % SkipAttacked defaults to true. NoEarlyStop defaults to true (finish all targets).
-% Preset accepts default, monotone_small_mu or monotone_warm_lift.
+% FallbackPreset optionally retries a stalled staircase from the same initial factor.
 % Result image_id and target use Python's zero-based numbering.
 if nargin < 5, max_images = 1000; end
 if nargin < 6, opts = struct(); end
@@ -23,20 +23,23 @@ if ~isfield(opts,'SkipAttacked'), opts.SkipAttacked = true; end
 if ~isfield(opts,'ClassWorkers'), opts.ClassWorkers = 9; end
 if ~isfield(opts,'Certify'), opts.Certify = 1:9; end
 if ~isfield(opts,'FirstImage'), opts.FirstImage = 0; end
+if ~isfield(opts,'FallbackPreset'), opts.FallbackPreset = ''; end
 if ~isfield(opts,'Preset'), opts.Preset = 'default'; end
 if ~isfield(opts,'LiftIpoptOptions'), opts.LiftIpoptOptions = struct(); end
 assert(isscalar(opts.ClassWorkers) && ismember(opts.ClassWorkers,1:9));
 assert(isscalar(opts.FirstImage) && opts.FirstImage >= 0 && fix(opts.FirstImage)==opts.FirstImage);
 assert(isvector(opts.Certify) && ~isempty(opts.Certify) && all(ismember(opts.Certify,1:9)) ...
     && numel(unique(opts.Certify))==numel(opts.Certify));
-assert(any(strcmp(opts.Preset,{'default','monotone_small_mu','monotone_warm_lift'})));
-if ~strcmp(opts.Preset,'default')
-    if ~isfield(opts.IpoptOptions,'mu_strategy'), opts.IpoptOptions.mu_strategy = 'monotone'; end
-    if ~isfield(opts.IpoptOptions,'mu_init'), opts.IpoptOptions.mu_init = 1e-3; end
-end
-if strcmp(opts.Preset,'monotone_warm_lift'), opts.WarmStartDuals = true; end
 root = fileparts(mfilename('fullpath'));
 addpath(fullfile(root,'MNIST'),fullfile(root,'utils'));
+[overrides,warm] = bm_preset(opts.Preset);
+fields = fieldnames(overrides);
+for k = 1:numel(fields)
+    name = fields{k};
+    if ~isfield(opts.IpoptOptions,name), opts.IpoptOptions.(name) = overrides.(name); end
+end
+opts.WarmStartDuals = opts.WarmStartDuals || warm;
+if ~isempty(opts.FallbackPreset), bm_preset(opts.FallbackPreset); end
 if any(strcmp(model,{'ADV','LPD','NOR'})), model = [model,'-MNIST']; end
 [W,b] = load_model(model);
 [X,y] = load_dataset(W,b);
@@ -54,7 +57,8 @@ for index = 1:n
     image_start = tic;
     rows = repmat(struct('certify',0,'target',0,'pgd',NaN,'bm',[], ...
         'lb',[],'ranks',[],'iters',[],'total_iters',0,'epsilon_feas',[],'epsilon_gap',[], ...
-        'status',[],'wall_s',[]),1,9);
+        'status',[],'wall_s',[],'fallback_preset',opts.FallbackPreset,'fallback_ran',false, ...
+        'selected_attempt',[],'attempts',{{}}),1,9);
     inputs = cell(1,9);
     for j = 1:9
         [w,bias,c,x,p] = get_arguments(W,b,X,y,i,j);
@@ -73,6 +77,7 @@ for index = 1:n
             layers{k+1} = max(w{k}*layers{k}+bias{k},0);
         end
         p.InitU0 = vertcat(layers{:});
+        p.FallbackPreset = opts.FallbackPreset;
         p.IpoptOptions = opts.IpoptOptions;
         p.LiftIpoptOptions = opts.LiftIpoptOptions;
         p.WarmStartDuals = opts.WarmStartDuals;

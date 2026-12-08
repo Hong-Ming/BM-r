@@ -35,7 +35,10 @@ function [Uopt,lb,fopt,fval] = bm_full_linf(Weight, Bias, Cost, Image, Radius, P
 %                      Input checks and clean
 %--------------------------------------------------------------------------
 if nargin < 6, Params = struct(); end
-[Weight, Bias, Cost, Image, Radius, Params, ell, n] = check_inputs(Weight, Bias, Cost, Image, Radius, Params);
+[Uopt,lb,fopt,fval] = bm_staircase(@solve_once,@pgd_linf,Weight,Bias,Cost,Image,Radius,Params);
+end
+
+function [Uopt,lb,fopt,fval] = solve_once(Weight,Bias,Cost,Image,Radius,ell,n,uV0,margin,feas_tol,Params)
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 MaxIterations = 1e3;
@@ -232,12 +235,7 @@ if Params.Debug; r = 2; debug_grad(); end
 %--------------------------------------------------------------------------
 %                       SOLVE USING IPOPT
 %--------------------------------------------------------------------------
-% Initialization
-if ~isempty(Params.Seed), rng(Params.Seed); end
-[u0,fopt.pgd] = initial_activations(@pgd_linf,Weight,Bias,Cost,Image,Radius,Params);
-V0 = Params.InitV0;
-if isempty(V0), V0 = 1e-10*randn(nx,StartSearchRank-1); end
-uV0 = [u0; V0(:)];
+fopt.pgd = margin;
 fval = {};
 Gpattern = speye(nx);
 ng = size(Gpattern,1);
@@ -347,7 +345,7 @@ for r = StartSearchRank:MaxSearchRank
     end
         
     % Escape saddle point
-    if epsilon_feas > 1e-6
+    if epsilon_feas > feas_tol
         escape_dir = eigvec(1)*u + eigvec(2:end);  % compute escape direction
         uV0 = [uVopt(:); 0.01*escape_dir];         % increase search rank
         if Params.WarmStartDuals

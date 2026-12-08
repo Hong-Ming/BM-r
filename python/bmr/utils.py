@@ -8,6 +8,7 @@ import numpy as np
 
 from ._relaxation import build_model
 from .ipopt_common import default_ipopt_options
+from .presets import BM_PRESETS
 
 
 def check_inputs(weight, bias, cost, image, radius, params=None):
@@ -26,13 +27,16 @@ def check_inputs(weight, bias, cost, image, radius, params=None):
     p = dict(Offset=0., UB=np.full(nx, np.inf), LB=np.full(nx, -np.inf),
              Debug=False, Display=True, MaxIterations=None, Seed=None,
              InitU0=None, InitV0=None, StartSearchRank=ell+1, MaxSearchRank=ell+6,
-             IpoptOptions={}, LiftIpoptOptions={}, WarmStartDuals=False)
+             IpoptOptions={}, LiftIpoptOptions={}, WarmStartDuals=False, FallbackPreset=None)
     names = {name.lower(): name for name in p}
     for key, value in (params or {}).items():
         name = names.get(key.replace("_", "").lower())
         if name is None:
             raise ValueError(f"Unknown parameter {key}")
         p[name] = value
+    if p["FallbackPreset"] is not None and (
+            not isinstance(p["FallbackPreset"], str) or p["FallbackPreset"] not in BM_PRESETS):
+        raise ValueError(f"Unknown fallback preset {p['FallbackPreset']!r}")
     for key in ("IpoptOptions", "LiftIpoptOptions"):
         if not isinstance(p[key], dict):
             raise ValueError(f"{key} must be a dictionary")

@@ -41,7 +41,7 @@ assert(islogical(Params.Debug), '"Params.Debug" must to logical, set it to true 
 assert(islogical(Params.Display), '"Params.Display" must to logical, set it to true of false');
 defaults = struct('InitU0', [], 'InitV0', [], 'IpoptOptions', struct(), 'LiftIpoptOptions', struct(), ...
     'MaxIterations', [], 'StartSearchRank', ell+1, 'MaxSearchRank', ell+6, ...
-    'Seed', [], 'WarmStartDuals', false);
+    'Seed', [], 'WarmStartDuals', false, 'FallbackPreset', '');
 names = fieldnames(defaults);
 for k = 1:numel(names)
     if ~isfield(Params,names{k}), Params.(names{k}) = defaults.(names{k}); end
@@ -53,6 +53,7 @@ assert(Params.StartSearchRank >= 1 && Params.StartSearchRank == fix(Params.Start
 assert(Params.MaxSearchRank >= Params.StartSearchRank && Params.MaxSearchRank == fix(Params.MaxSearchRank));
 assert(isempty(Params.InitV0) || isequal(size(Params.InitV0),[nx,Params.StartSearchRank-1]));
 assert(isstruct(Params.IpoptOptions) && isstruct(Params.LiftIpoptOptions) && islogical(Params.WarmStartDuals));
+if ~isempty(Params.FallbackPreset), bm_preset(Params.FallbackPreset); end
 valid_field = [{'Offset';'LB';'UB';'Debug';'Display'}; names]; field_names = fieldnames(Params);
 for k = 1:numel(field_names)
     assert(any(strcmp(field_names{k},valid_field)), 'unknown field "%s" in "Params"',field_names{k})

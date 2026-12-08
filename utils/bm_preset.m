@@ -1,0 +1,20 @@
+function [options,warm_duals] = bm_preset(name)
+% IPOPT overrides for one staircase attempt (same names as bmr.presets).
+options = struct();
+warm_duals = false;
+switch name
+    case 'default'
+    case {'monotone_small_mu','monotone_warm_lift','monotone_warm_lift_negcurv'}
+        options = struct('mu_strategy','monotone','mu_init',1e-3);
+        warm_duals = ~strcmp(name,'monotone_small_mu');
+        if strcmp(name,'monotone_warm_lift_negcurv'), options.neg_curv_test_tol = 1e-10; end
+    case 'adaptive_loqo'
+        options = struct('mu_strategy','adaptive','mu_oracle','loqo');
+    case 'default_negcurv'
+        options.neg_curv_test_tol = 1e-10;
+    case 'adaptive_probing_affine'
+        options = struct('mu_strategy','adaptive','mu_oracle','probing','corrector_type','affine');
+    otherwise
+        error('Unknown BM preset "%s"',name);
+end
+end

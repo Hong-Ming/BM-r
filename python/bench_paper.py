@@ -121,6 +121,10 @@ def solve_class(solver, W, b, image, label, offset, radius, params):
     iterations = [int(h["iter"]) for h in history]
     return dict(wall_s=perf_counter()-start, status=int(fopt["status"]), bm=finite(fopt["bm"]), lb=finite(lb),
                 epsilon_feas=finite(fopt["epsilon_feas"]), epsilon_gap=finite(fopt["epsilon_gap"]),
+                fallback_ran=fopt["fallback_ran"], fallback_preset=fopt["fallback_preset"],
+                selected_attempt=fopt["selected_attempt"],
+                attempts=[dict(a, lb=finite(a["lb"]), epsilon_feas=finite(a["epsilon_feas"]))
+                          for a in fopt["attempts"]],
                 ranks=[int(h["r"]) for h in history], iters=iterations, total_iters=sum(iterations))
 
 
@@ -164,7 +168,8 @@ def run_image(item, *, W, b, radius, norm, args):
     if args.mode in ("bm", "bm_full"):
         for row in rows:
             row.update(wall_s=None, status=None, bm=None, lb=None, epsilon_feas=None, epsilon_gap=None,
-                       ranks=[], iters=[], total_iters=0)
+                       ranks=[], iters=[], total_iters=0, fallback_ran=False,
+                       fallback_preset=args.fallback_preset or "", selected_attempt=None, attempts=[])
     status = "not_robust" if attacked else "unknown"
     tight = args.mode == "tightness"
     if tight or (args.mode != "pgd" and not (attacked and args.skip_attacked)):
@@ -182,7 +187,7 @@ def run_image(item, *, W, b, radius, norm, args):
             for offset in args.certify:
                 j = offset-1
                 p = dict(bounds, Display=False, DiagPrefix=args.diag_prefix, Seed=seeds[j], IpoptOptions=args.ipopt_options,
-                         WarmStartDuals=args.warm_start_duals, InitU0=activations(W, b, points[j]))
+                         FallbackPreset=args.fallback_preset, WarmStartDuals=args.warm_start_duals, InitU0=activations(W, b, points[j]))
                 tasks.append((solver, W, b, image, label, offset, radius, p))
             results = class_results(tasks, args.class_workers, not tight and not args.no_early_stop)
             for result, offset in zip(results, args.certify):
@@ -270,6 +275,8 @@ def main():
     p.add_argument("--certify", type=int, nargs="+", default=list(range(1, 10)), help="BM target offsets")
     p.add_argument("--first-image", type=int, default=0, help="zero-based correctly classified image index")
     p.add_argument("--preset", choices=BM_PRESETS, default="default")
+    p.add_argument("--fallback-preset", choices=BM_PRESETS,
+                   help="retry from the initial factors if the certificate stalls at the rank cap")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--diag-prefix", help="write per-solve IPOPT logs to PREFIX_solveK.ipopt.log")
     p.add_argument("--out", type=Path, default=Path("results.json"))
