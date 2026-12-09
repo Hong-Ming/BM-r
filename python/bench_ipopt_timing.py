@@ -28,8 +28,7 @@ PRESETS = {
                              "warm_start_bound_push": 1e-9, "warm_start_mult_bound_push": 1e-9,
                              "warm_start_slack_bound_push": 1e-9}},
     "noscale_monotone": {"IpoptOptions": dict(MONOTONE, nlp_scaling_method="none")},
-    # IPOPT termination matched to knitro.opt (feastol_abs = opttol_abs = 1e-3); diagnostic only.
-    "knitro_abs": {"IpoptOptions": {"tol": 1e-3, "dual_inf_tol": 1e-3,
+    "absolute_tol_1e-3": {"IpoptOptions": {"tol": 1e-3, "dual_inf_tol": 1e-3,
                                     "constr_viol_tol": 1e-3, "compl_inf_tol": 1e-3}},
     "adaptive_probing": {"IpoptOptions": {"mu_strategy": "adaptive", "mu_oracle": "probing"}},
     "adaptive_loqo": {"IpoptOptions": {"mu_strategy": "adaptive", "mu_oracle": "loqo"}},
@@ -47,7 +46,8 @@ LINF_CASE = ("ADV", "linf", .1, 0, None)
 def parse_ipopt_log(path):
     """Final scaled/unscaled table and exit message of one IPOPT solve."""
     out = {}
-    text = open(path).read()
+    with open(path) as stream:
+        text = stream.read()
     for key, label in (("dual_inf", "Dual infeasibility"), ("constr_viol", "Constraint violation"),
                        ("compl", "Complementarity"), ("overall", "Overall NLP error")):
         m = re.search(label + r"\.*:\s*(\S+)\s+(\S+)\s*$", text, re.M)
@@ -71,7 +71,9 @@ def run_case(case, network, presets, seed, outdir, state):
     if certify == 0:
         raise ValueError("The target digit matches the correctly predicted digit")
     w, bias, c, image, p = get_arguments(W, b, X, y, image_id, certify)
-    p.update(Seed=seed, Debug=False, Display=False, InitU0=None)
+    # Compare individual policies with the retry disabled.
+    p.update(Seed=seed, Debug=False, Display=False, InitU0=None, Preset="default",
+             WarmStartDuals=False, FallbackPreset=None)
     rng = np.random.default_rng(seed)
     u, _ = initial_activations(w, bias, c, image, radius, p, norm, rng)
     p.update(InitU0=u, InitV0=1e-10*rng.normal(size=(len(u), len(w))))
@@ -86,7 +88,8 @@ def run_case(case, network, presets, seed, outdir, state):
             state["stopped"] = True
             return
         tag = f"{case_tag(case)}__{name}"
-        ipopt_common.DIAG = dict(rows=[], solve=0, t0=perf_counter(), prefix=os.path.join(outdir, tag))
+        diag = dict(rows=[], solve=0, t0=perf_counter(), prefix=os.path.join(outdir, tag))
+        ipopt_common.DIAG = diag
         start = perf_counter()
         try:
             _, lb, fopt, hist = solver(w, bias, c, image, radius, p | PRESETS[name])
@@ -94,11 +97,13 @@ def run_case(case, network, presets, seed, outdir, state):
             print(fmt.format(name, "error", "-", "-", f"{perf_counter()-start:.3f}", "-", "-", "-", "-"), flush=True)
             print(f"{name}: {err}", file=sys.stderr, flush=True)
             continue
+        finally:
+            ipopt_common.DIAG = None
         elapsed = perf_counter()-start
         state["cpu"] += elapsed
-        rows = ipopt_common.DIAG["rows"]
-        finals = [parse_ipopt_log(f"{ipopt_common.DIAG['prefix']}_solve{k}.ipopt.log")
-                  for k in range(1, ipopt_common.DIAG["solve"]+1)]
+        rows = diag["rows"]
+        finals = [parse_ipopt_log(f"{diag['prefix']}_solve{k}.ipopt.log")
+                  for k in range(1, diag["solve"]+1)]
         with open(os.path.join(outdir, tag+".jsonl"), "w") as fh:
             for row in rows:
                 fh.write(json.dumps(row)+"\n")
@@ -109,7 +114,6 @@ def run_case(case, network, presets, seed, outdir, state):
                        options={k: v for k, v in (PRESETS[name].get("IpoptOptions") or {}).items()})
         with open(os.path.join(outdir, tag+".summary.json"), "w") as fh:
             json.dump(summary, fh, indent=1)
-        ipopt_common.DIAG = None
         ranks = ",".join(str(h["r"]) for h in hist)
         breakdown = ",".join(str(h["iter"]) for h in hist)
         iterations = f"{sum(h['iter'] for h in hist)} ({breakdown})"

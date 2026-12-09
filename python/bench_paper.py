@@ -18,7 +18,7 @@ import numpy as np
 import bmr
 from bmr import ipopt_common
 from bmr.mnist import load_dataset, load_model
-from bmr.presets import BM_PRESETS
+from bmr.presets import BM_PRESETS, DEFAULT_FALLBACK, DEFAULT_PRESET, solver_options
 from bmr.utils import get_arguments, get_bound_l2, get_bound_linf, submit_single_threaded
 
 
@@ -116,8 +116,10 @@ def solve_class(solver, W, b, image, label, offset, radius, params):
     diag_prefix = params.pop("DiagPrefix", None)
     if diag_prefix:  # optional per-solve IPOPT logs (print_level 5) via the existing DIAG mechanism
         ipopt_common.DIAG = dict(rows=[], solve=0, t0=perf_counter(), prefix=diag_prefix)
-    _, lb, fopt, history = solver(w, bias, cost, x, radius, p | params)
-    ipopt_common.DIAG = None
+    try:
+        _, lb, fopt, history = solver(w, bias, cost, x, radius, p | params)
+    finally:
+        ipopt_common.DIAG = None
     iterations = [int(h["iter"]) for h in history]
     return dict(wall_s=perf_counter()-start, status=int(fopt["status"]), bm=finite(fopt["bm"]), lb=finite(lb),
                 epsilon_feas=finite(fopt["epsilon_feas"]), epsilon_gap=finite(fopt["epsilon_gap"]),
@@ -153,7 +155,7 @@ def class_results(tasks, workers, early_stop):
                 break
 
 
-def run_image(item, *, W, b, radius, norm, args):
+def run_image(item, *, W, b, radius, norm, args, model="network"):
     start = perf_counter()
     i, image, label = item
     label = int(label)
@@ -179,15 +181,18 @@ def run_image(item, *, W, b, radius, norm, args):
             if method == "bm_full":
                 fn = get_bound_l2 if norm == "l2" else get_bound_linf
                 ub, lb = fn(W[:-1], b[:-1], image, radius, do_print=False, workers=args.workers,
-                            ipopt_options=args.ipopt_options, seed=seeds[0])
+                            ipopt_options=args.ipopt_options, seed=seeds[0], preset=args.preset)
                 bounds.update(UB=ub, LB=lb)
             certified = len(args.certify) == 9
             solver = getattr(bmr, method+"_"+norm)
             tasks = []
             for offset in args.certify:
                 j = offset-1
-                p = dict(bounds, Display=False, DiagPrefix=args.diag_prefix, Seed=seeds[j], IpoptOptions=args.ipopt_options,
-                         FallbackPreset=args.fallback_preset, WarmStartDuals=args.warm_start_duals, InitU0=activations(W, b, points[j]))
+                p = dict(bounds, Preset=args.preset, Display=False, Seed=seeds[j], IpoptOptions=args.ipopt_options,
+                         FallbackPreset=args.fallback_preset, WarmStartDuals=args.warm_start_duals,
+                         InitU0=activations(W, b, points[j]))
+                if args.diag_prefix:
+                    p["DiagPrefix"] = f"{args.diag_prefix}_{model}_{norm}_{radius}_{method}_img{i}_offset{offset}"
                 tasks.append((solver, W, b, image, label, offset, radius, p))
             results = class_results(tasks, args.class_workers, not tight and not args.no_early_stop)
             for result, offset in zip(results, args.certify):
@@ -233,7 +238,7 @@ def run_setting(W, b, X, y, model, norm, radius, args, report):
         raise ValueError("first image outside correctly classified subset")
     start = perf_counter()
     items = ((i, X[:, i], y[i]) for i in range(args.first_image, args.first_image+count))
-    run = partial(run_image, W=W, b=b, radius=radius, norm=norm, args=args)
+    run = partial(run_image, model=model, W=W, b=b, radius=radius, norm=norm, args=args)
     images = []
     setting = dict(model=model+"-MNIST", norm=norm, radius=radius, images=images)
     report["settings"].append(setting)
@@ -267,18 +272,18 @@ def main():
     p.add_argument("--max-images", type=int, help="default 1000, or 10 for tightness")
     p.add_argument("--workers", type=int, default=1, help="image workers for PGD/BM or bound workers for BM-Full")
     p.add_argument("--ipopt-options", type=json.loads, default={}, help="JSON object of IPOPT overrides (BM and neuron-bound solves)")
-    p.add_argument("--warm-start-duals", action="store_true")
+    p.add_argument("--warm-start-duals", action=argparse.BooleanOptionalAction, default=None)
     p.add_argument("--early-stop", action=argparse.BooleanOptionalAction, default=False,
                    help="skip later batches after a failed certificate")
     p.add_argument("--skip-attacked", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--class-workers", type=int, default=9, help="BM processes per image (1 for serial)")
     p.add_argument("--certify", type=int, nargs="+", default=list(range(1, 10)), help="BM target offsets")
     p.add_argument("--first-image", type=int, default=0, help="zero-based correctly classified image index")
-    p.add_argument("--preset", choices=BM_PRESETS, default="default")
-    p.add_argument("--fallback-preset", choices=BM_PRESETS,
+    p.add_argument("--preset", choices=BM_PRESETS, default=DEFAULT_PRESET)
+    p.add_argument("--fallback-preset", choices=(*BM_PRESETS, "none"), default=DEFAULT_FALLBACK,
                    help="retry from the initial factors if the certificate stalls at the rank cap")
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--diag-prefix", help="write per-solve IPOPT logs to PREFIX_solveK.ipopt.log")
+    p.add_argument("--diag-prefix", help="write IPOPT logs with this prefix, one file per target, method and rank solve")
     p.add_argument("--out", type=Path, default=Path("results.json"))
     args = p.parse_args()
     if not 1 <= args.class_workers <= 9 or args.first_image < 0:
@@ -301,9 +306,9 @@ def main():
         p.error("image and worker counts must be positive and seed nonnegative")
     if not isinstance(args.ipopt_options, dict) or not set(args.models) <= RADII["l2"].keys():
         p.error("expected an IPOPT options object and models ADV, LPD or NOR")
-    preset = BM_PRESETS[args.preset]
-    args.ipopt_options = preset.get("IpoptOptions", {}) | args.ipopt_options
-    args.warm_start_duals |= preset.get("WarmStartDuals", False)
+    args.ipopt_options, args.warm_start_duals = solver_options(args.preset, args.ipopt_options, args.warm_start_duals)
+    if args.fallback_preset == "none":
+        args.fallback_preset = None
     if args.radii:
         try:
             args.radii = [float(r) for group in args.radii for r in group.split(",")]

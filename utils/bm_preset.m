@@ -4,6 +4,7 @@ options = struct();
 warm_duals = false;
 switch name
     case 'default'
+        options.mu_strategy = 'adaptive';
     case {'monotone_small_mu','monotone_warm_lift','monotone_warm_lift_negcurv'}
         options = struct('mu_strategy','monotone','mu_init',1e-3);
         warm_duals = ~strcmp(name,'monotone_small_mu');
@@ -11,6 +12,7 @@ switch name
     case 'adaptive_loqo'
         options = struct('mu_strategy','adaptive','mu_oracle','loqo');
     case 'default_negcurv'
+        options.mu_strategy = 'adaptive';
         options.neg_curv_test_tol = 1e-10;
     case 'adaptive_probing_affine'
         options = struct('mu_strategy','adaptive','mu_oracle','probing','corrector_type','affine');

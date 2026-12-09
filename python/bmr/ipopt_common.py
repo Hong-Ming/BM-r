@@ -3,12 +3,16 @@ import numpy as np
 from scipy import linalg, sparse
 from scipy.sparse.linalg import ArpackNoConvergence, LinearOperator, eigsh
 
+from .presets import MONOTONE
+
 
 def default_ipopt_options(max_iter=1000, display=True, extra=None):
     options = dict(max_iter=max_iter, tol=1e-6, constr_viol_tol=1e-6,
                    acceptable_tol=1e-3, acceptable_constr_viol_tol=1e-3,
-                   mu_strategy="adaptive", linear_solver="mumps",
+                   linear_solver="mumps",
                    print_level=5 if display else 0, sb="yes")
+    if not extra or "mu_strategy" not in extra:
+        options.update(MONOTONE)
     options.update(extra or {})
     return options
 
@@ -55,13 +59,13 @@ def solve_ipopt(x0, lb, ub, cl, cu, obj_fn, grad_fn, con_fn, jac_fn, jac_struct,
             return True
 
     callbacks = Callbacks()
-    options = default_ipopt_options()
+    options = default_ipopt_options(extra=ipopt_options)
     if constant_linear:
-        options.update(jac_c_constant="yes", jac_d_constant="yes", hessian_constant="yes")
+        for key in ("jac_c_constant", "jac_d_constant", "hessian_constant"):
+            options.setdefault(key, "yes")
         if hess_fn is None:
             hess_struct = (np.empty(0, int), np.empty(0, int))
             hess_fn = lambda x, lam, sigma: np.empty(0)
-    options.update(ipopt_options or {})
     if hess_fn is None:
         options.setdefault("hessian_approximation", "limited-memory")
     else:

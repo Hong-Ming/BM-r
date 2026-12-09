@@ -8,7 +8,7 @@ import numpy as np
 
 from ._relaxation import build_model
 from .ipopt_common import default_ipopt_options
-from .presets import BM_PRESETS
+from .presets import BM_PRESETS, DEFAULT_FALLBACK, DEFAULT_PRESET, solver_options
 
 
 def check_inputs(weight, bias, cost, image, radius, params=None):
@@ -27,7 +27,8 @@ def check_inputs(weight, bias, cost, image, radius, params=None):
     p = dict(Offset=0., UB=np.full(nx, np.inf), LB=np.full(nx, -np.inf),
              Debug=False, Display=True, MaxIterations=None, Seed=None,
              InitU0=None, InitV0=None, StartSearchRank=ell+1, MaxSearchRank=ell+6,
-             IpoptOptions={}, LiftIpoptOptions={}, WarmStartDuals=False, FallbackPreset=None)
+             Preset=DEFAULT_PRESET, IpoptOptions={}, LiftIpoptOptions={},
+             WarmStartDuals=None, FallbackPreset=DEFAULT_FALLBACK)
     names = {name.lower(): name for name in p}
     for key, value in (params or {}).items():
         name = names.get(key.replace("_", "").lower())
@@ -40,6 +41,7 @@ def check_inputs(weight, bias, cost, image, radius, params=None):
     for key in ("IpoptOptions", "LiftIpoptOptions"):
         if not isinstance(p[key], dict):
             raise ValueError(f"{key} must be a dictionary")
+    p["IpoptOptions"], p["WarmStartDuals"] = solver_options(p["Preset"], p["IpoptOptions"], p["WarmStartDuals"])
     for key in ("Debug", "Display", "WarmStartDuals"):
         if not isinstance(p[key], (bool, np.bool_)):
             raise ValueError(f"{key} must be boolean")
@@ -218,13 +220,13 @@ def submit_single_threaded(pool, fn, tasks):
                     os.environ[key] = value
 
 
-def _bounds(W, b, image, radius, do_print, workers, norm, ipopt_options, seed):
+def _bounds(W, b, image, radius, do_print, workers, norm, ipopt_options, seed, preset):
     if workers < 1:
         raise ValueError("workers must be positive")
     image = np.asarray(image, dtype=float).ravel(order="F")
     b = [np.asarray(bias, dtype=float).ravel() for bias in b]
     p = dict(Display=False, LB=np.zeros(len(image)), UB=np.ones(len(image)),
-             IpoptOptions=ipopt_options or {}, Seed=seed)
+             Preset=preset, IpoptOptions=ipopt_options or {}, Seed=seed)
     pool = ProcessPoolExecutor(workers, mp_context=get_context("spawn")) if workers > 1 else None
     try:
         for k, (weight, bias) in enumerate(zip(W, b)):
@@ -245,12 +247,12 @@ def _bounds(W, b, image, radius, do_print, workers, norm, ipopt_options, seed):
     return p["UB"], p["LB"]
 
 
-def get_bound_l2(W, b, image, radius, do_print=True, workers=10, *, ipopt_options=None, seed=None):
-    return _bounds(W, b, image, radius, do_print, workers, "l2", ipopt_options, seed)
+def get_bound_l2(W, b, image, radius, do_print=True, workers=10, *, ipopt_options=None, seed=None, preset=DEFAULT_PRESET):
+    return _bounds(W, b, image, radius, do_print, workers, "l2", ipopt_options, seed, preset)
 
 
-def get_bound_linf(W, b, image, radius, do_print=True, workers=10, *, ipopt_options=None, seed=None):
-    return _bounds(W, b, image, radius, do_print, workers, "linf", ipopt_options, seed)
+def get_bound_linf(W, b, image, radius, do_print=True, workers=10, *, ipopt_options=None, seed=None, preset=DEFAULT_PRESET):
+    return _bounds(W, b, image, radius, do_print, workers, "linf", ipopt_options, seed, preset)
 
 
 def _plot(image, adv, label, attacked):

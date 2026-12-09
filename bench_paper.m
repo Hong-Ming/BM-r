@@ -17,14 +17,10 @@ end
 assert(any(strcmp(opts.PgdProtocol,{'repository','fast'})), 'Unknown PGD protocol');
 if ~isfield(opts,'Seed'), opts.Seed = 0; end
 if ~isfield(opts,'NoEarlyStop'), opts.NoEarlyStop = true; end
-if ~isfield(opts,'WarmStartDuals'), opts.WarmStartDuals = false; end
-if ~isfield(opts,'IpoptOptions'), opts.IpoptOptions = struct(); end
 if ~isfield(opts,'SkipAttacked'), opts.SkipAttacked = true; end
 if ~isfield(opts,'ClassWorkers'), opts.ClassWorkers = 9; end
 if ~isfield(opts,'Certify'), opts.Certify = 1:9; end
 if ~isfield(opts,'FirstImage'), opts.FirstImage = 0; end
-if ~isfield(opts,'FallbackPreset'), opts.FallbackPreset = ''; end
-if ~isfield(opts,'Preset'), opts.Preset = 'default'; end
 if ~isfield(opts,'LiftIpoptOptions'), opts.LiftIpoptOptions = struct(); end
 assert(isscalar(opts.ClassWorkers) && ismember(opts.ClassWorkers,1:9));
 assert(isscalar(opts.FirstImage) && opts.FirstImage >= 0 && fix(opts.FirstImage)==opts.FirstImage);
@@ -32,14 +28,7 @@ assert(isvector(opts.Certify) && ~isempty(opts.Certify) && all(ismember(opts.Cer
     && numel(unique(opts.Certify))==numel(opts.Certify));
 root = fileparts(mfilename('fullpath'));
 addpath(fullfile(root,'MNIST'),fullfile(root,'utils'));
-[overrides,warm] = bm_preset(opts.Preset);
-fields = fieldnames(overrides);
-for k = 1:numel(fields)
-    name = fields{k};
-    if ~isfield(opts.IpoptOptions,name), opts.IpoptOptions.(name) = overrides.(name); end
-end
-opts.WarmStartDuals = opts.WarmStartDuals || warm;
-if ~isempty(opts.FallbackPreset), bm_preset(opts.FallbackPreset); end
+opts = bm_solver_params(opts);
 if any(strcmp(model,{'ADV','LPD','NOR'})), model = [model,'-MNIST']; end
 [W,b] = load_model(model);
 [X,y] = load_dataset(W,b);
@@ -77,6 +66,7 @@ for index = 1:n
             layers{k+1} = max(w{k}*layers{k}+bias{k},0);
         end
         p.InitU0 = vertcat(layers{:});
+        p.Preset = opts.Preset;
         p.FallbackPreset = opts.FallbackPreset;
         p.IpoptOptions = opts.IpoptOptions;
         p.LiftIpoptOptions = opts.LiftIpoptOptions;
@@ -90,7 +80,7 @@ for index = 1:n
     if attacked, status = 'not_robust'; end
     if ~strcmp(mode,'pgd') && ~(attacked && opts.SkipAttacked)
         if strcmp(mode,'bm_full')
-            bound_params = struct('IpoptOptions',opts.IpoptOptions,'Seed',opts.Seed+9*(i-1)+1);
+            bound_params = struct('Preset',opts.Preset,'IpoptOptions',opts.IpoptOptions,'Seed',opts.Seed+9*(i-1)+1);
             [ub,lb] = get_bound(w,bias,x,radius,false,bound_params);
             for j = opts.Certify(:)'
                 inputs{j}{6}.UB = ub;

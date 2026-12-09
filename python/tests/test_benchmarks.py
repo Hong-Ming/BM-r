@@ -14,7 +14,7 @@ import bench_paper as paper
 import bench_ipopt_timing as timing
 from bench_ipopt_timing import PRESETS
 from bmr import bm_l2
-from bmr.utils import get_arguments, pgd_l2, pgd_linf
+from bmr.utils import check_inputs, get_arguments, pgd_l2, pgd_linf
 
 import numpy as np
 
@@ -27,7 +27,7 @@ class PaperProtocol(TestCase):
         self.image = np.array([0., .2, .9, 1.])
         self.args = SimpleNamespace(mode="bm", pgd_protocol="repository", workers=1, seed=3,
                                     ipopt_options={}, warm_start_duals=False, no_early_stop=False,
-                                    diag_prefix=None, fallback_preset=None, skip_attacked=True, certify=list(range(1, 10)), class_workers=1)
+                                    preset="default", diag_prefix=None, fallback_preset=None, skip_attacked=True, certify=list(range(1, 10)), class_workers=1)
 
     def test_targets_and_projection(self):
         seeds = range(1, 10)
@@ -52,7 +52,7 @@ class PaperProtocol(TestCase):
                         ranks=[3], iters=[5])
 
         def run():
-            return paper.run_image((0, self.image, 7), W=self.W, b=self.b, radius=.1,
+            return paper.run_image((0, self.image, 7), model="toy", W=self.W, b=self.b, radius=.1,
                                    norm="l2", args=self.args)
 
         with patch.object(paper, "attacks", return_value=(points, margins)), \
@@ -109,11 +109,22 @@ class PaperProtocol(TestCase):
 
 
 class StaircaseFallback(TestCase):
+    def test_policy_defaults_and_overrides(self):
+        args = ([], [], [1.], [.5], .1)
+        p = check_inputs(*args)[5]
+        self.assertEqual(p["Preset"], "monotone_warm_lift")
+        self.assertEqual(p["FallbackPreset"], "adaptive_loqo")
+        self.assertTrue(p["WarmStartDuals"])
+        self.assertEqual(p["IpoptOptions"], {"mu_strategy": "monotone", "mu_init": .001})
+        p = check_inputs(*args, dict(Preset="default", FallbackPreset=None, IpoptOptions={"tol": 1e-5}))[5]
+        self.assertFalse(p["WarmStartDuals"])
+        self.assertIsNone(p["FallbackPreset"])
+        self.assertEqual(p["IpoptOptions"], {"mu_strategy": "adaptive", "tol": 1e-5})
+
     def test_retry_factors_options_and_winner(self):
         params = dict(StartSearchRank=2, MaxSearchRank=2, Display=False,
                       UB=[1., 1.], LB=[0., 0.], InitU0=[.2, .2],
-                      WarmStartDuals=True, IpoptOptions={"mu_strategy": "monotone", "mu_init": .001},
-                      LiftIpoptOptions={"warm_start_bound_push": 1e-9}, fallback_preset="adaptive_loqo")
+                      LiftIpoptOptions={"warm_start_bound_push": 1e-9})
         for retry_obj in (-100., 100.):
             calls = []
             def solve(model, x, options, debug, warm):
@@ -197,7 +208,7 @@ class TimingProtocol(TestCase):
         for preset, mu in (("warm_tight", 1e-6), ("monotone_warm_lift", 1e-3),
                            ("monotone_small_mu", 1e-3)):
             calls.clear()
-            params = dict(PRESETS[preset], Display=False, Seed=0, InitU0=[.1, .1],
+            params = dict(Preset="default", FallbackPreset=None, **PRESETS[preset], Display=False, Seed=0, InitU0=[.1, .1],
                           LB=[0., 0.], UB=[1., 1.], MaxSearchRank=3)
             with patch("bmr._relaxation.Relaxation.solve", solve), \
                  patch("bmr._staircase.min_eigenpair_syz", return_value=(-.1, np.ones(3))):

@@ -1,14 +1,25 @@
-"""Opt-in IPOPT barrier policies for the BM staircase."""
+"""IPOPT barrier policies for the BM staircase."""
+DEFAULT_PRESET = "monotone_warm_lift"
+DEFAULT_FALLBACK = "adaptive_loqo"
 MONOTONE = {"mu_strategy": "monotone", "mu_init": 1e-3}
 BM_PRESETS = {
-    "default": {},
+    "default": {"IpoptOptions": {"mu_strategy": "adaptive"}},
     "monotone_small_mu": {"IpoptOptions": MONOTONE},
     "monotone_warm_lift": {"IpoptOptions": MONOTONE, "WarmStartDuals": True},
-    # Stall-option test (plan 26_12_06): generic IPOPT options only.
     "adaptive_loqo": {"IpoptOptions": {"mu_strategy": "adaptive", "mu_oracle": "loqo"}},
     "monotone_warm_lift_negcurv": {"IpoptOptions": dict(MONOTONE, neg_curv_test_tol=1e-10),
                                    "WarmStartDuals": True},
-    "default_negcurv": {"IpoptOptions": {"neg_curv_test_tol": 1e-10}},
+    "default_negcurv": {"IpoptOptions": {"mu_strategy": "adaptive", "neg_curv_test_tol": 1e-10}},
     "adaptive_probing_affine": {"IpoptOptions": {"mu_strategy": "adaptive", "mu_oracle": "probing",
                                                  "corrector_type": "affine"}},
 }
+
+
+def solver_options(preset, overrides, warm_start_duals):
+    """Resolve one named policy, allowing individual IPOPT and warm-start overrides."""
+    if not isinstance(preset, str) or preset not in BM_PRESETS:
+        raise ValueError(f"Unknown BM preset {preset!r}")
+    policy = BM_PRESETS[preset]
+    if warm_start_duals is None:
+        warm_start_duals = policy.get("WarmStartDuals", False)
+    return policy["IpoptOptions"] | overrides, warm_start_duals
