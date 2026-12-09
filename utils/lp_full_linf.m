@@ -1,7 +1,7 @@
 function [xopt,fopt,fval] = lp_full_linf(Weight, Bias, Cost, Image, Radius, Params)
 % [XOPT, FOPT, FVAL] = LP_FULL_LINF(Weight, Bias, Cost, Image, Radius, Params)
 % 
-% LP_FULL_LINF  Use Knitro to solve the the following linear program proposed
+% LP_FULL_LINF  Use IPOPT to solve the the following linear program proposed
 %               by Salman 2020
 % 
 %          min  <Cost, x{ell}> + Offset
@@ -42,11 +42,12 @@ function [xopt,fopt,fval] = lp_full_linf(Weight, Bias, Cost, Image, Radius, Para
 %--------------------------------------------------------------------------
 %                      Input checks and clean
 %--------------------------------------------------------------------------
+if nargin < 6, Params = struct(); end
 [Weight, Bias, Cost, Image, Radius, Params, ell, n] = check_inputs(Weight, Bias, Cost, Image, Radius, Params);
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-% KNITRO SOLVER OPTIONS
-MaxIterations = 1e4;      % Max iteration. Other options are definied in knitro.opt
+MaxIterations = 1e4;
+if ~isempty(Params.MaxIterations), MaxIterations = Params.MaxIterations; end
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
@@ -70,15 +71,25 @@ sel = ni+1:nx;        % x(sel) = [x{2}; ...; x{ell}]
 % Wmat*x + bvec = [W{1}x{1}+b{1};...;W{ell-1}x{ell-1}+b{ell-1}]
 Imat = sparse(img,img,1,ni,nx,ni);
 Smat = sparse(1:nu, sel, 1, nu, nx, nu);
-Wmat = [blkdiag(Weight{:}), sparse(nu, no)];
-bvec = cat(1,Bias{:});
+if ell == 0
+    Wmat = sparse(0,nx);
+    bvec = zeros(0,1);
+else
+    blocks = cellfun(@sparse,Weight,'UniformOutput',false);
+    Wmat = [blkdiag(blocks{:}), sparse(nu,no)];
+    bvec = vertcat(Bias{:});
+end
 LB = Params.LB; UB = Params.UB;
-sigma = UB(sel)./(UB(sel)-LB(sel));
 
 % Find out neurons that are always active or inactive
 active = LB(sel) >= 0;
 inactive = UB(sel) <= 0;
 keep_sel = ~active & ~inactive;
+uncertain = sel(keep_sel);
+assert(all(isfinite(UB(uncertain))) && all(isfinite(LB(uncertain))), ...
+    'Full LP requires finite preactivation bounds for uncertain neurons');
+sigma = zeros(nu,1);
+sigma(keep_sel) = UB(uncertain)./(UB(uncertain)-LB(uncertain));
 
 % Define matrices in the following generic problem
 %   min  <c,x>
@@ -86,7 +97,7 @@ keep_sel = ~active & ~inactive;
 %        B*x =  d
 c = [sparse(nx-no,1); Cost];
 
-A_lin = [-Imat; Imat; Wmat-Smat; -Smat; Smat-sigma.*Wmat];
+A_lin = [-Imat; Imat; Wmat-Smat; -Smat; Smat-diag(sparse(sigma))*Wmat];
 b_lin = [-max(LB(img),Image-Radius); min(UB(img),Image+Radius); -bvec; zeros(nu,1); sigma.*(bvec-LB(sel))];
 A_lin = A_lin([true(2*ni,1);keep_sel;keep_sel;keep_sel],:);
 b_lin = b_lin([true(2*ni,1);keep_sel;keep_sel;keep_sel]);
@@ -97,59 +108,33 @@ B_lin = B_lin([active;inactive],:);
 d_lin = d_lin([active;inactive]);
 
 % -------------------------------------------------------------------------
-%       Output function for Knitro (for storing per iteration info)
-% -------------------------------------------------------------------------
-fval = struct();
-function stop = outfun(~,optimValues,state)
-stop = false;
-% This is a hack, printing an empty string will force Knitro to display 
-% current iteration info in command window
-if Params.Display; fprintf(' \b'); end
-switch state
-    case 'init'
-        fval.iter = 0;
-        fval.lp   = inf(1,MaxIterations+1);
-    case 'iter'
-        fval.iter = fval.iter+1; 
-        fval.lp(fval.iter) = optimValues.fval;
-    case 'done'
-        fval.lp   = fval.lp(1:fval.iter);      
+% IPOPT constraint rows: linear inequalities, linear equalities, then ball.
+[x0,pgdobj] = initial_activations(@pgd_linf,Weight,Bias,Cost,Image,Radius,Params);
+linear = [A_lin; B_lin];
+opts.cl = [-inf(numel(b_lin),1); d_lin];
+opts.cu = [b_lin; d_lin];
+extra = Params.IpoptOptions;
+for key = {'jac_c_constant','jac_d_constant','hessian_constant'}
+    if ~isfield(extra,key{1}), extra.(key{1}) = 'yes'; end
 end
-end
-
-%--------------------------------------------------------------------------
-%                       SOLVE USING KNITRO
-%--------------------------------------------------------------------------
-% Initialization
-if ell == 0
-    x0 = Image;
-else
-    x0 = cell(ell+1,1);
-    Params_pgd = Params;
-    Params_pgd.Display = false;
-    Params_pgd.Debug   = false;
-    [x0{1}, pgdobj] = pgd_linf(Weight,Bias,Cost,Image,Radius,Params_pgd);
-    for k = 1:ell
-        x0{k+1} = max(Weight{k}*x0{k}+Bias{k},0); 
-    end
-    x0 = cell2mat(x0);
+opts.ipopt = ipopt_default_options(MaxIterations,Params.Display,extra);
+funcs.objective = @(x) c'*x+Params.Offset;
+funcs.gradient = @(x) full(c);
+funcs.constraints = @(x) linear*x;
+funcs.jacobian = @(x) linear;
+funcs.jacobianstructure = @() spones(linear);
+funcs.hessian = @(x,sigma,lam) sparse(nx,nx);
+funcs.hessianstructure = @() sparse(nx,nx);
+funcs.iterfunc = @iterfun;
+history = [];
+[xopt,info] = ipopt(x0,funcs,opts);
+fopt = funcs.objective(xopt);
+fval = struct('lp',history,'iter',max(0,numel(history)-1),'status',info.status);
+function cont = iterfun(iter, objective, varargin)
+    history(iter+1) = objective;
+    cont = true;
 end
 
-% Knitro options
-if Params.Display
-    opts = knitro_options('maxit', MaxIterations, 'outlev', 2);
-else
-    opts = knitro_options('maxit', MaxIterations, 'outlev', 0);
-end
-
-% Feed Jacobian pattern, Hessian pattern and Hessian(mv) and output function to knitro
-extfeas.OutputFcn = @outfun;
-
-outfun([],[],'init'); % this is a hack because knitro will never call outfun with status = init, we call it manually to initialize fval   
-[xopt,fopt] = knitro_lp(c, A_lin, b_lin, B_lin, d_lin, [], [], x0, extfeas, opts, 'knitro.opt'); % call knitro    
-outfun([],[],'done'); % this is a hack because knitro will never call outfun with status = done, we call it manually to trim fval
-
-fopt = fopt + Params.Offset;
 if Params.Display
     % Report final cost and violations
     fprintf('\n<strong>Objective value and lower bound:</strong>\n')

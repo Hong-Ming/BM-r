@@ -16,7 +16,7 @@ ni = numel(Image);       % Number of neurons at the input layer
 nu = sum(n);             % Number of neurons excluding the input
 nx = nu + ni;            % Total number of neurons
 if ell == 0              % Number of neurons at the output layer
-    no = numel(Cost);
+    no = ni;
 else
     no = n(ell);
 end
@@ -24,8 +24,8 @@ end
 % Check "Cost", "Image" and "Radius"
 Cost = Cost(:); Image = Image(:);
 assert(numel(Cost)   == no, 'number of elements in "Cost" mismatches number of outputs at the final layer');
-assert(numel(Image)   == ni,    'number of elements in "Orig" must match number of neurons in the first layer');
-assert(numel(Radius) == 1,      'radius must be a scalar');
+assert(ell == 0 || size(Weight{1},2) == ni,    'number of elements in "Orig" must match number of neurons in the first layer');
+assert(isscalar(Radius) && isfinite(Radius) && Radius >= 0, 'radius must be a finite nonnegative scalar');
 % Check "Params"
 if nargin < 6 || isempty(Params); Params = struct();     end
 assert(isstruct(Params), '"Params" must be a structure array')
@@ -39,7 +39,22 @@ assert(numel(Params.UB) == nx, 'number of elements in "Params.UB" mismatches num
 assert(numel(Params.LB) == nx, 'number of elements in "Params.LB" mismatches number of neurons');
 assert(islogical(Params.Debug), '"Params.Debug" must to logical, set it to true of false');
 assert(islogical(Params.Display), '"Params.Display" must to logical, set it to true of false');
-valid_field = {'Offset','LB','UB','Debug','Display'}; field_names = fieldnames(Params);
+Params = bm_solver_params(Params);
+defaults = struct('InitU0', [], 'InitV0', [], 'LiftIpoptOptions', struct(), ...
+    'MaxIterations', [], 'StartSearchRank', ell+1, 'MaxSearchRank', ell+6, ...
+    'Seed', []);
+names = fieldnames(defaults);
+for k = 1:numel(names)
+    if ~isfield(Params,names{k}), Params.(names{k}) = defaults.(names{k}); end
+end
+Params.LB = Params.LB(:);
+Params.UB = Params.UB(:);
+assert(isempty(Params.InitU0) || numel(Params.InitU0) == nx);
+assert(Params.StartSearchRank >= 1 && Params.StartSearchRank == fix(Params.StartSearchRank));
+assert(Params.MaxSearchRank >= Params.StartSearchRank && Params.MaxSearchRank == fix(Params.MaxSearchRank));
+assert(isempty(Params.InitV0) || isequal(size(Params.InitV0),[nx,Params.StartSearchRank-1]));
+assert(isstruct(Params.IpoptOptions) && isstruct(Params.LiftIpoptOptions) && islogical(Params.WarmStartDuals));
+valid_field = [{'Offset';'LB';'UB';'Debug';'Display';'Preset';'FallbackPreset';'WarmStartDuals';'IpoptOptions'}; names]; field_names = fieldnames(Params);
 for k = 1:numel(field_names)
     assert(any(strcmp(field_names{k},valid_field)), 'unknown field "%s" in "Params"',field_names{k})
 end

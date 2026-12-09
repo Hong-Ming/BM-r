@@ -1,7 +1,7 @@
 function [Uopt,lb,fopt,fval] = bm_full_l2(Weight, Bias, Cost, Image, Radius, Params)
 % [UOPT, LB, FOPT, FVAL] = BM_FULL_L2(Weight, Bias, Cost, Image, Radius, Params)
 % 
-% BM_FULL_L2  Use Knitro to solve (BM-Full-l2), which is a rank-r restricted SDP 
+% BM_FULL_L2  Use IPOPT to solve (BM-Full-l2), which is a rank-r restricted SDP
 %             relaxation of NN verification problem.
 % 
 % >  [UOPT] = BM_FULL_L2(Weight, Bias, Cost, Image, Radius, Params) yields an
@@ -34,15 +34,19 @@ function [Uopt,lb,fopt,fval] = bm_full_l2(Weight, Bias, Cost, Image, Radius, Par
 %--------------------------------------------------------------------------
 %                      Input checks and clean
 %--------------------------------------------------------------------------
-[Weight, Bias, Cost, Image, Radius, Params, ell, n] = check_inputs(Weight, Bias, Cost, Image, Radius, Params);
+if nargin < 6, Params = struct(); end
+[Uopt,lb,fopt,fval] = bm_staircase(@solve_once,@pgd_l2,Weight,Bias,Cost,Image,Radius,Params);
+end
+
+function [Uopt,lb,fopt,fval] = solve_once(Weight,Bias,Cost,Image,Radius,ell,n,uV0,margin,feas_tol,Params)
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-% KNITRO SOLVER OPTIONS
-MaxIterations = 1e3;       % Max iteration. Other options are definied in knitro.opt
+MaxIterations = 1e3;
+if ~isempty(Params.MaxIterations), MaxIterations = Params.MaxIterations; end
 
 % RIEMANNIAN STAIRCASE OPTIONS
-StartSearchRank = ell+1;   % Initial search rank for burer-monteiro
-MaxSearchRank   = ell+6;   % Maximum search rank for burer-monteiro
+StartSearchRank = Params.StartSearchRank;   % Initial search rank for burer-monteiro
+MaxSearchRank   = Params.MaxSearchRank;   % Maximum search rank for burer-monteiro
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
@@ -50,7 +54,7 @@ MaxSearchRank   = ell+6;   % Maximum search rank for burer-monteiro
 %                             Definitions
 %--------------------------------------------------------------------------
 % We partition an optimization variable in R^{nx*r} as variable = [x;vec(V)] 
-ni  = size(Weight{1},2); % Number of neurons at the input layer
+ni  = numel(Image); % Number of neurons at the input layer
 nu = sum(n);             % Number of neurons excluding the input
 nx = nu + ni;            % Total number of neurons
 img = 1:ni;              % x(img) = [x{1}]
@@ -60,12 +64,19 @@ sel = ni+1:nx;           % x(sel) = [x{2}; ...; x{ell}]
 % Wmat*x + bvec = [W{1}x{1}+b{1};...;W{ell-1}x{ell-1}+b{ell-1}]
 Imat = sparse(1:ni, img, 1, ni, nx, ni);
 Smat = sparse(1:nu, sel, 1, nu, nx, nu);
-Wmat = [blkdiag(Weight{:}), sparse(nu, n(ell))];
-bvec = cat(1,Bias{:});
+if ell == 0
+    Wmat = sparse(0,nx);
+    bvec = zeros(0,1);
+else
+    blocks = cellfun(@sparse,Weight,'UniformOutput',false);
+    Wmat = [blkdiag(blocks{:}), sparse(nu,numel(Cost))];
+    bvec = vertcat(Bias{:});
+end
 LB = [Params.LB(img); max(0,Params.LB(sel))];
 UB = [Params.UB(img); max(0,Params.UB(sel))];
+assert(all(isfinite(UB(sel))), 'Full BM requires finite upper activation bounds');
 Center = (UB+LB)/2; Bound = (UB-LB)/2;
-Center = Center(sel); Bound = Bound(sel);
+Center = reshape(Center(sel),[],1); Bound = reshape(Bound(sel),[],1);
 
 % Find out neurons that are always inactive
 inactive = Params.UB(sel) <= 0;
@@ -73,14 +84,14 @@ kep = sel(~inactive);
 nk = numel(kep);
 Wmat = Wmat(~inactive,:);
 Smat = Smat(~inactive,:);
-bvec = bvec(~inactive);
+bvec = reshape(bvec(~inactive),[],1);
 WmatT = Wmat';
 
 % Define matrices in the following generic problem
 %   min  <c,x>
 %   s.t. A*x + 0.5*Afun(x*x^T+V*V^T) >= b,
 %        B*x + 0.5*Bfun(x*x^T+V*V^T)  = d
-c = [sparse(nx-n(ell),1); Cost];
+c = [sparse(nx-numel(Cost),1); Cost];
 
 A_lin = [Imat; -Imat; Wmat-Smat];
 b_lin = [UB(img); -LB(img); -bvec];
@@ -91,7 +102,7 @@ b_nonlin = [norm(Image,2)^2-Radius^2; Center.^2-Bound.^2];
 A = [-A_lin; A_nonlin];
 b = [-b_lin; b_nonlin]; 
 
-B = -Smat.*bvec;
+B = -diag(sparse(bvec))*Smat;
 d = zeros(nk,1);
 
 % -------------------------------------------------------------------------
@@ -146,8 +157,8 @@ end
 % -------------------------------------------------------------------------
 %                        Lagragian Hessian
 % -------------------------------------------------------------------------
-function [H] = myhess(~, lambda)
-    % Only need to specify structural non-zero elements of the upper
+function H = constraint_hessian(lambda)
+    % Only need to specify structural non-zero elements of the lower
     % triangle (including diagonal)
     lambda_g = lambda.ineqnonlin;
     lambda_h = lambda.eqnonlin;
@@ -155,7 +166,7 @@ function [H] = myhess(~, lambda)
     
     H = diag(sparse(1,[img,sel,kep],2*[lambda_g(1)*ones(ni,1);lambda_g(2:end);lambda_h],1,nx,nx+nk));
     H(:,kep) = H(:,kep) - WmatT*L;
-    H = kron(speye(r), H);
+    H = kron(speye(r), H');
 end
 
 % -------------------------------------------------------------------------
@@ -174,49 +185,25 @@ function [Hv] = myhess_mv(~, lambda, variables)
 end
 
 % -------------------------------------------------------------------------
-%              Get Jacobian and Hessian pattern for Knitro
-% -------------------------------------------------------------------------
-function [Jpattern, Hpattern] = get_pattern()
-    x1 = rand(nx*r,1);
-    [g1,h1]  =  mycon(x1);
-    lam  = struct();
-    lam.ineqnonlin = rand(numel(g1),1);
-    lam.eqnonlin = rand(numel(h1),1);
-    [~,~,dg1,dh1]  =  mycon(x1);
-    H1 = myhess(x1,lam);
-    H1 = H1 + H1';
-    dg1(dg1~=0) = 1;
-    dh1(dh1~=0) = 1;
-    H1(H1~=0) = 1;
-    Jpattern = sparse([dg1';dh1']);
-    Hpattern = sparse(H1);    
+% IPOPT callbacks. Only the first factor column enters the linear rows.
+function values = mycon_vec(x)
+    [g,h] = mycon(x);
+    values = [A_f*x; g; h];
+end
+function J = myjac(x)
+    [~,~,dg,dh] = mycon(x);
+    J = [A_f; dg'; dh'];
+end
+function H = myhess(~, ~, multipliers)
+    dual.ineqnonlin = multipliers(nglin+(1:ng));
+    dual.eqnonlin = reshape(multipliers(nglin+ng+1:end),[],1);
+    H = constraint_hessian(dual);
+end
+function cont = iterfun(iter, objective, varargin)
+    history(iter+1) = objective;
+    cont = true;
 end
 
-% -------------------------------------------------------------------------
-%       Output function for Knitro (for storing per iteration info)
-% -------------------------------------------------------------------------
-fval_store = struct();
-fval = cell(0);
-function stop = outfun(~,optimValues,state)
-stop = false;
-% This is a hack, printing an empty string will force Knitro to display 
-% current iteration info in command window
-if Params.Display; fprintf(' \b'); end
-switch state
-    case 'init'
-        fval_store.iter = 0;
-        fval_store.bm   = inf(1,MaxIterations+1);
-    case 'iter'
-        fval_store.iter = fval_store.iter+1; 
-        fval_store.bm(fval_store.iter) = optimValues.fval;
-    case 'done'
-        fval_store.bm   = fval_store.bm(1:fval_store.iter);
-        fval_store.r =r;
-        fval{end+1} = fval_store;        
-end
-end
-
-% -------------------------------------------------------------------------
 %        These are the functions for constructing S(y,z)=[s0,s;s',0.5*S]
 % -------------------------------------------------------------------------
 function [S] = S_mat(lambda)
@@ -249,50 +236,53 @@ end
 if Params.Debug; r = 2; debug_grad(); end
 
 %--------------------------------------------------------------------------
-%                       SOLVE USING KNITRO
+%                       SOLVE USING IPOPT
 %--------------------------------------------------------------------------
-% Initialization
-Params_pgd = Params;
-Params_pgd.Display  = false;
-Params_pgd.Debug    = false;
-u0 = cell(ell+1,1);
-[u0{1}, fopt.pgd] = pgd_l2(Weight,Bias,Cost,Image,Radius,Params_pgd);
-for k = 1:ell
-    u0{k+1} = max(Weight{k}*u0{k}+Bias{k},0); 
-end
-V0 = 1e-10*randn(nx, StartSearchRank-1);
-uV0 = [cell2mat(u0); V0(:)];
-
-% Knitro options
-if Params.Display
-    opts = knitro_options('maxit', MaxIterations, 'outlev', 2);
-else
-    opts = knitro_options('maxit', MaxIterations, 'outlev', 0);
-end
-
+fopt.pgd = margin;
+fval = {};
+Gpattern = [sparse(1,img,1,1,nx); sparse(1:nu,sel,1,nu,nx)];
+ng = size(Gpattern,1);
+nglin = numel(b_lin);
+nr = size(Wmat,1);
+opts.cl = [-inf(nglin+ng,1); zeros(nr,1)];
+opts.cu = [b_lin; zeros(ng+nr,1)];
+opts.ipopt = ipopt_default_options(MaxIterations,Params.Display,Params.IpoptOptions);
 for r = StartSearchRank:MaxSearchRank
-    % Inequality constraints for knitro : A_f*variable <= b_f
-    A_f = [A_lin, sparse(numel(b_lin),nx*(r-1))];
-    b_f = b_lin;
-    
-    % Feed Jacobian pattern, Hessian pattern and Hessian(mv) and output function to knitro
-    [Jpattern, Hpattern] = get_pattern();
-    extfeas.HessFcn      = @myhess;
-    extfeas.HessMult     = @myhess_mv;
-    extfeas.OutputFcn    = @outfun;
-    extfeas.JacobPattern = Jpattern;
-    extfeas.HessPattern  = Hpattern;
-    
-    outfun([],[],'init'); % this is a hack because knitro will never call outfun with status = init, we call it manually to initialize fval      
-    [uVopt,fopt.bm,~,~,lambda] = knitro_nlp(@myobj, uV0, A_f, b_f, [], [], [], [], @mycon, extfeas, opts, 'knitro.opt'); % call knitro
-    outfun([],[],'done'); % this is a hack because knitro will never call outfun with status = done, we call it manually to trim fval
-    
-    % retrieve primal and dual variables
+    if r == StartSearchRank+1
+        fields = fieldnames(Params.LiftIpoptOptions);
+        for j = 1:numel(fields)
+            opts.ipopt.(fields{j}) = Params.LiftIpoptOptions.(fields{j});
+        end
+    end
+    A_f = [A_lin,sparse(nglin,nx*(r-1))];
+    Jblock = [Gpattern; spones(Wmat)+Smat];
+    Jpattern = [spones(A_f); repmat(Jblock,1,r)];
+    Hblock = speye(nx);
+    Hblock(kep,:) = Hblock(kep,:) + spones(Wmat);
+    Hpattern = kron(speye(r),Hblock);
+    funcs.objective = @myobj;
+    gradient = [full(c);zeros(nx*(r-1),1)];
+    funcs.gradient = @(x) gradient;
+    funcs.constraints = @mycon_vec;
+    funcs.jacobian = @myjac;
+    funcs.jacobianstructure = @() Jpattern;
+    funcs.hessian = @myhess;
+    funcs.hessianstructure = @() Hpattern;
+    funcs.iterfunc = @iterfun;
+    history = [];
+    [uVopt,info] = ipopt(uV0,funcs,opts);
+    fopt.bm = myobj(uVopt);
+    fopt.status = info.status;
+    fopt.iters = max(0,numel(history)-1);
+    fval{end+1} = struct('iter',fopt.iters,'bm',history,'r',r);
+    lambda.ineqlin = info.lambda(1:nglin);
+    lambda.ineqnonlin = info.lambda(nglin+(1:ng));
+    lambda.eqnonlin = reshape(info.lambda(nglin+ng+1:end),[],1);
     uVopt = reshape(uVopt,nx,r);
     u = uVopt(:,1);
     V = uVopt(:,2:end);
     y = [lambda.ineqlin;lambda.ineqnonlin;];
-    z = -[lambda.eqlin;lambda.eqnonlin];
+    z = -lambda.eqnonlin;
     
     % Get slack matrix S(y,z) = [s0,s';s,0.5*S]
     % Since we are only interested in finding the smallest eigenvalue and the
@@ -301,7 +291,15 @@ for r = StartSearchRank:MaxSearchRank
     % implementation of the matrix-vector product S(y,z)*v.
     s  = 0.5*(c - A'*y - B'*z);
     s0 = -s'*u;
-    [eigvec, eigval, eigflag] = eigs(@Syz_mv,nx+1,1,'smallestreal','IsFunctionSymmetric',true,'MaxIterations',1e3);
+    eigflag = 1;
+    if nx+1 >= 3
+        eigs_opts = struct('issym',true,'maxit',1000);
+        try
+            [eigvec,eigval,eigflag] = eigs(@Syz_mv,nx+1,1,'sa',eigs_opts);
+        catch
+            eigflag = 1;
+        end
+    end
     if eigflag
         % Sometimes eigs() does not converge. In this case, we have to form the  
         % entire S(y,z) and use eig().
@@ -312,7 +310,7 @@ for r = StartSearchRank:MaxSearchRank
     end
     
     % Calculate lower bound
-    epsilon_gap  = abs(c'*u - b'*y - d'*z + s0);
+    epsilon_gap  = abs(c'*u - b(isfinite(b))'*y(isfinite(b)) - d'*z + s0);
     epsilon_feas = max(0,-eigval);
     lb = Params.Offset + c'*u - epsilon_gap - epsilon_feas*(1+sum(uVopt(:).^2));
     
@@ -328,7 +326,8 @@ for r = StartSearchRank:MaxSearchRank
         fprintf('\n<strong>KKT Conditions Check</strong>\n');
         maxerr_u  = max(abs(s + 0.5*S_mv(lambda, u)));
         maxerr_V  = max(max(abs(0.5*S_mv(lambda, V))));
-        maxerr_y  = max(abs(ineqcon.*y));
+        finite = isfinite(ineqcon);
+        maxerr_y  = max(abs(ineqcon(finite).*y(finite)));
         maxerr_z  = max(abs(eqcon));
         fprintf('max{|dL(u,V,y,z)/du|}:  %7.5e\n', maxerr_u);
         fprintf('max{|dL(u,V,y,z)/dV|}:  %7.5e\n', maxerr_V);
@@ -349,10 +348,15 @@ for r = StartSearchRank:MaxSearchRank
     end
         
     % Escape saddle point
-    if epsilon_feas > 1e-6
+    if epsilon_feas > feas_tol
         escape_dir = eigvec(1)*u + eigvec(2:end);  % compute escape direction
         uV0 = [uVopt(:); 0.01*escape_dir];         % increase search rank
-        extfeas.ambdaInitial = lambda;             % initalize dual variable (only works for knitro)
+        if Params.WarmStartDuals
+            opts.ipopt.warm_start_init_point = 'yes';
+            opts.lambda = info.lambda;
+            opts.zl = [info.zl;zeros(nx,1)];
+            opts.zu = [info.zu;zeros(nx,1)];
+        end
     else
         break;
     end
@@ -383,7 +387,7 @@ for trial = 1:DEBUG_TESTS
     [~,df0]  =  myobj(x1-t*dir);
     [~,df1]  =  myobj(x1);
     [~,df2]  =  myobj(x1+t*dir);
-    err_obj  =  ((f2 - f0)/(2*t) - df1'*dir) / norm(df1'*dir);
+    err_obj  =  ((f2 - f0)/(2*t) - df1'*dir) / max(1,norm(df1'*dir));
     maxerr_obj = max(norm(err_obj), maxerr_obj);
 
     % constraints inequality
@@ -392,7 +396,7 @@ for trial = 1:DEBUG_TESTS
     [~,~,dg0,~]  =  mycon(x1-t*dir);
     [~,~,dg1,~]  =  mycon(x1);
     [~,~,dg2,~]  =  mycon(x1+t*dir);
-    err_ineq     =  ((g2 - g0)/(2*t) - dg1'*dir) / norm(dg1'*dir);
+    err_ineq     =  ((g2 - g0)/(2*t) - dg1'*dir) / max(1,norm(dg1'*dir));
     maxerr_ineq  = max(norm(err_ineq), maxerr_ineq);
 
     % constraints equality
@@ -401,19 +405,19 @@ for trial = 1:DEBUG_TESTS
     [~,~,~,dh0]  =  mycon(x1-t*dir);
     [~,~,~,dh1]  =  mycon(x1);
     [~,~,~,dh2]  =  mycon(x1+t*dir);
-    err_eq     =  ((h2 - h0)/(2*t) - dh1'*dir) / norm(dh1'*dir);
+    err_eq     =  ((h2 - h0)/(2*t) - dh1'*dir) / max(1,norm(dh1'*dir));
     maxerr_eq  = max(norm(err_eq), maxerr_eq);
 
     % Hessian
     lam  = abs(randn(numel(g0)+numel(h0),1));
     lam_struct.ineqnonlin = lam(1:numel(g0));
     lam_struct.eqnonlin = lam(numel(g0)+1:end);
-    H0 = myhess(x1,lam_struct);
+    H0 = constraint_hessian(lam_struct);
     d2f1_d = (H0+H0'-diag(diag(H0)))*dir;
     dgh2 = [dg2,dh2]; dgh0 = [dg0,dh0];
     tmp = ((df2 + dgh2*lam) - (df0 + dgh0*lam))/(2*t);
-    err_hess = (tmp - d2f1_d) / norm(d2f1_d);
-    err_hessmv = (d2f1_d - myhess_mv(x1,lam_struct,dir)) / norm(d2f1_d);
+    err_hess = (tmp - d2f1_d) / max(1,norm(d2f1_d));
+    err_hessmv = (d2f1_d - myhess_mv(x1,lam_struct,dir)) / max(1,norm(d2f1_d));
     maxerr_hess = max(norm(err_hess), maxerr_hess);
     maxerr_hessmv = max(norm(err_hessmv), maxerr_hessmv);
 end

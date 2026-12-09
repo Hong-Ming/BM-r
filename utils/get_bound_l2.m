@@ -1,5 +1,6 @@
-function [UB, LB] = get_bound_l2(W,b,Image,Radius,DoPrint)
+function [UB, LB] = get_bound_l2(W,b,Image,Radius,DoPrint,Params)
 if nargin < 5; DoPrint = true; end
+if nargin < 6; Params = struct(); end
 Params.Offset   = 0;
 Params.UB = ones(numel(Image),1);
 Params.LB = zeros(numel(Image),1);
@@ -29,8 +30,13 @@ for l = 1:ell
         pub = zeros(batchs,1); plb = zeros(batchs,1); pw = 0; 
         for batch = 1:batchs
             Cost = Cpar(batch,:)';
-            [~,pub(batch)] = lp_full_l2(Weight, Bias, -Cost, Image, Radius, Params);
-            [~,plb(batch)] = lp_full_l2(Weight, Bias,  Cost, Image, Radius, Params);
+            [~,pub(batch),upper_info] = lp_full_l2(Weight, Bias, -Cost, Image, Radius, Params);
+            [~,plb(batch),lower_info] = lp_full_l2(Weight, Bias,  Cost, Image, Radius, Params);
+            if ~any(upper_info.status == [0 1]) || ~any(lower_info.status == [0 1]) ...
+                    || ~isfinite(pub(batch)) || ~isfinite(plb(batch))
+                error('Invalid neuron bounds at layer %d (IPOPT status %d, %d)', ...
+                      l,upper_info.status,lower_info.status);
+            end
             if pdx == workers && DoPrint
                 pw = fprintf([repmat('\b',1,pw),'Layer: %d, neuron: %d/%d\n'],l,batch*workers,numel(Thisb)) - pw; 
             end

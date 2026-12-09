@@ -37,23 +37,27 @@ minval = inf; maxval = -inf;
 for k = 1:numel(fval)
     minval = min([fval{k}.bm,minval]); maxval = max([fval{k}.bm,maxval]); 
 end
-legpos = 'sw';
+legpos = 'southwest';
+span = max(maxval-minval, eps(max(1,abs(maxval)))*10);
 
 subplot('Position',pos)
 hold on
 grid on
 base = 0;
 for k = 1:numel(fval)
-    h1 = plot(base+(0:fval{k}.iter),[fval{k}.bm(1),fval{k}.bm],'Color',Illini_Blue,'LineStyle','-','LineWidth',2.5);
-    plot([base,base],[minval-0.2*abs(maxval-minval),maxval+0.1*abs(maxval-minval)],'Color',Stanford_Red,'LineStyle','--','LineWidth',2);
-    text(base,maxval+0.1*abs(maxval-minval),['$$\ r=',num2str(fval{k}.r),'$$'],'Color',Stanford_Red,'interpreter','latex','FontSize',16,...
+    trace = fval{k}.bm;
+    if numel(trace) == fval{k}.iter, trace = [trace(1),trace]; end
+    h1 = plot(base+(0:fval{k}.iter),trace,'Color',Illini_Blue,'LineStyle','-','LineWidth',2.5);
+    plot([base,base],[minval-0.2*span,maxval+0.1*span],'Color',Stanford_Red,'LineStyle','--','LineWidth',2);
+    text(base,maxval+0.1*span,['r=',num2str(fval{k}.r)],'Color',Stanford_Red,'FontSize',16,...
             'HorizontalAlignment', 'left', 'VerticalAlignment', 'top');
     base = base + fval{k}.iter;
 end
-legend(h1,'BM','location',legpos,'FontSize',22);
+lgd = legend(h1,'BM','location',legpos);
+set(lgd,'FontSize',22);
 
 set(gca,'fontsize',16)
 title('Objective Value','FontSize',20)
 xlabel('Iterations','FontSize',18)
-ylim([minval-0.2*abs(maxval-minval),maxval+0.2*abs(maxval-minval)])
+ylim([minval-0.2*span,maxval+0.2*span])
 end
