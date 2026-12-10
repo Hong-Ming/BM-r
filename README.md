@@ -17,9 +17,10 @@ which ipopt
 run_bm_l2
 ```
 
-**GNU Octave.** Install the IPOPT bridge, then run the same example in Octave. The package provides build instructions for each platform. [ipopt-octave](https://github.com/ryz-codes/ipopt-octave)
+**GNU Octave.** Install IPOPT from your package manager (`sudo apt install octave coinor-libipopt-dev`, `brew install octave ipopt`, conda-forge `ipopt`, or the official Windows ZIP), then install the prebuilt [ipopt-octave](https://github.com/ryz-codes/ipopt-octave) package for your platform from its [releases](https://github.com/ryz-codes/ipopt-octave/releases). No compiler is needed.
 
 ```octave
+pkg install ipopt-0.2.0-linux-x86_64.tar.gz   % or the macos-arm64 / windows-x86_64 archive
 pkg load ipopt
 run_bm_l2
 ```
