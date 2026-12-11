@@ -11,8 +11,7 @@ args = {W,b,c,image,radius,ell,n,[u0; v0(:)],margin,feas_tol};
 attempts = {summary(lb,f,history)};
 selected = 'primary';
 if ~isempty(p.FallbackPreset) && history{end}.r == p.MaxSearchRank && f.epsilon_feas > feas_tol
-    [p.IpoptOptions,p.WarmStartDuals] = bm_preset(p.FallbackPreset);
-    p.LiftIpoptOptions = struct();
+    [p.IpoptOptions,p.WarmStartDuals,p.LiftIpoptOptions] = bm_preset(p.FallbackPreset);
     [other_U,other_lb,other_f,other_history] = solve(args{:},p);
     attempts{2} = summary(other_lb,other_f,other_history);
     tighter = isfinite(other_lb) && (~isfinite(lb) || other_lb > lb);

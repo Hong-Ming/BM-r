@@ -42,6 +42,7 @@ def check_inputs(weight, bias, cost, image, radius, params=None):
         if not isinstance(p[key], dict):
             raise ValueError(f"{key} must be a dictionary")
     p["IpoptOptions"], p["WarmStartDuals"] = solver_options(p["Preset"], p["IpoptOptions"], p["WarmStartDuals"])
+    p["LiftIpoptOptions"] = BM_PRESETS[p["Preset"]].get("LiftIpoptOptions", {}) | p["LiftIpoptOptions"]
     for key in ("Debug", "Display", "WarmStartDuals"):
         if not isinstance(p[key], (bool, np.bool_)):
             raise ValueError(f"{key} must be boolean")

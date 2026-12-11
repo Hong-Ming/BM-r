@@ -1,5 +1,5 @@
 %% Prepare data
-clear
+clearvars -except Preset
 addpath MNIST utils
 
 % Select model to use
@@ -18,7 +18,9 @@ certify = 1;        % certify the class = mod(class_truth+certify,10) is safe
 
 % Solve BM-r using general purpose solver
 [Weight, Bias, Cost, Image, Params] = get_arguments(W,b,X,y,id,certify);
-[Params.UB, Params.LB] = get_bound_l2(Weight,Bias,Image,Radius);
+% Set Preset before running this script to select another IPOPT policy.
+if exist('Preset','var'), Params.Preset = Preset; end
+[Params.UB, Params.LB] = get_bound_l2(Weight,Bias,Image,Radius,true,Params);
 [xopt,~,fopt,fval] = bm_full_l2(Weight, Bias, Cost, Image, Radius, Params);
 
 

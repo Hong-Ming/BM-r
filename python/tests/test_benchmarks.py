@@ -114,6 +114,7 @@ class StaircaseFallback(TestCase):
         p = check_inputs(*args)[5]
         self.assertEqual(p["Preset"], "monotone_warm_lift")
         self.assertEqual(p["FallbackPreset"], "adaptive_loqo")
+        self.assertEqual(p["LiftIpoptOptions"], {})
         self.assertTrue(p["WarmStartDuals"])
         self.assertEqual(p["IpoptOptions"], {"mu_strategy": "monotone", "mu_init": .001})
         p = check_inputs(*args, dict(Preset="default", FallbackPreset=None, IpoptOptions={"tol": 1e-5}))[5]
@@ -121,8 +122,19 @@ class StaircaseFallback(TestCase):
         self.assertIsNone(p["FallbackPreset"])
         self.assertEqual(p["IpoptOptions"], {"mu_strategy": "adaptive", "tol": 1e-5})
 
+    def test_gentle_lift_overrides(self):
+        args = ([], [], [1.], [.5], .1)
+        p = check_inputs(*args, dict(Preset="monotone_gentle_lift",
+                                     IpoptOptions={"perturb_inc_fact": 3.0},
+                                     LiftIpoptOptions={"tol": 1e-7}))[5]
+        self.assertEqual(p["IpoptOptions"], dict(mu_strategy="monotone", mu_init=1e-3,
+                                                 perturb_inc_fact=3.0, perturb_inc_fact_first=2.0))
+        self.assertEqual(p["LiftIpoptOptions"], {"mu_init": 1e-5, "tol": 1e-7})
+        p = check_inputs(*args, dict(Preset="monotone_gentle_lift", LiftIpoptOptions={"mu_init": 2e-5}))[5]
+        self.assertEqual(p["LiftIpoptOptions"], {"mu_init": 2e-5})
+
     def test_retry_factors_options_and_winner(self):
-        params = dict(StartSearchRank=2, MaxSearchRank=2, Display=False,
+        params = dict(Preset="monotone_gentle_lift", StartSearchRank=2, MaxSearchRank=2, Display=False,
                       UB=[1., 1.], LB=[0., 0.], InitU0=[.2, .2],
                       LiftIpoptOptions={"warm_start_bound_push": 1e-9})
         for retry_obj in (-100., 100.):
@@ -144,7 +156,8 @@ class StaircaseFallback(TestCase):
             self.assertEqual([warm for _, _, warm in calls], [None, None])
             self.assertEqual(calls[0][1]["mu_strategy"], "monotone")
             self.assertEqual(calls[1][1]["mu_oracle"], "loqo")
-            self.assertNotIn("mu_init", calls[1][1])
+            for key in ("perturb_inc_fact", "perturb_inc_fact_first", "mu_init"):
+                self.assertNotIn(key, calls[1][1])
             self.assertNotIn("warm_start_bound_push", calls[1][1])
             first, second = f["attempts"]
             self.assertEqual((first["ranks"], second["ranks"]), ([2], [2]))
@@ -206,7 +219,7 @@ class TimingProtocol(TestCase):
                                mult_x_U=np.ones(len(x)), status=0), np.zeros(2)
 
         for preset, mu in (("warm_tight", 1e-6), ("monotone_warm_lift", 1e-3),
-                           ("monotone_small_mu", 1e-3)):
+                           ("monotone_small_mu", 1e-3), ("monotone_gentle_lift", 1e-5)):
             calls.clear()
             params = dict(Preset="default", FallbackPreset=None, **PRESETS[preset], Display=False, Seed=0, InitU0=[.1, .1],
                           LB=[0., 0.], UB=[1., 1.], MaxSearchRank=3)
@@ -214,6 +227,11 @@ class TimingProtocol(TestCase):
                  patch("bmr._staircase.min_eigenpair_syz", return_value=(-.1, np.ones(3))):
                 bm_l2([np.ones((1,1))], [[0.]], [1.], [.1], .1, params)
             self.assertEqual([o["mu_init"] for o, _ in calls], [1e-3, mu])
+            if preset == "monotone_gentle_lift":
+                for options, _ in calls:
+                    self.assertEqual(options["perturb_inc_fact"], 1.5)
+                    self.assertEqual(options["perturb_inc_fact_first"], 2.0)
+                    self.assertIsInstance(options["perturb_inc_fact_first"], float)
             self.assertNotIn("warm_start_init_point", calls[0][0])
             self.assertIsNone(calls[0][1])
             options, warm = calls[1]

@@ -21,7 +21,6 @@ if ~isfield(opts,'SkipAttacked'), opts.SkipAttacked = true; end
 if ~isfield(opts,'ClassWorkers'), opts.ClassWorkers = 9; end
 if ~isfield(opts,'Certify'), opts.Certify = 1:9; end
 if ~isfield(opts,'FirstImage'), opts.FirstImage = 0; end
-if ~isfield(opts,'LiftIpoptOptions'), opts.LiftIpoptOptions = struct(); end
 assert(isscalar(opts.ClassWorkers) && ismember(opts.ClassWorkers,1:9));
 assert(isscalar(opts.FirstImage) && opts.FirstImage >= 0 && fix(opts.FirstImage)==opts.FirstImage);
 assert(isvector(opts.Certify) && ~isempty(opts.Certify) && all(ismember(opts.Certify,1:9)) ...

@@ -6,6 +6,11 @@ BM_PRESETS = {
     "default": {"IpoptOptions": {"mu_strategy": "adaptive"}},
     "monotone_small_mu": {"IpoptOptions": MONOTONE},
     "monotone_warm_lift": {"IpoptOptions": MONOTONE, "WarmStartDuals": True},
+    "monotone_gentle_lift": {
+        "IpoptOptions": dict(MONOTONE, perturb_inc_fact=1.5, perturb_inc_fact_first=2.0),
+        "LiftIpoptOptions": {"mu_init": 1e-5},
+        "WarmStartDuals": True,
+    },
     "adaptive_loqo": {"IpoptOptions": {"mu_strategy": "adaptive", "mu_oracle": "loqo"}},
     "monotone_warm_lift_negcurv": {"IpoptOptions": dict(MONOTONE, neg_curv_test_tol=1e-10),
                                    "WarmStartDuals": True},

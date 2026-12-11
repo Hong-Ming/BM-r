@@ -38,6 +38,8 @@ Each example solves for one target of the first correctly classified image. The 
 
 The primary preset, `monotone_warm_lift`, uses a monotone barrier with $\mu_0=10^{-3}$. Each higher rank reuses the previous primal and dual solution. This typically reaches a certificate in fewer iterations on the test models. If the staircase reaches its rank cap with $\epsilon_{\mathrm{feas}}>10^{-6}$, `adaptive_loqo` retries from the original factors using an adaptive barrier with the LOQO oracle. Different multipliers can give a tighter certificate at a similar primal objective. BM-r keeps the larger lower bound and records both attempts. IPOPT's tolerance is $10^{-6}$ and its acceptable tolerance is $10^{-3}$, with up to 1,000 iterations per BM rank and 10,000 per neuron-bound solve. Set `Preset` and `FallbackPreset` to choose other policies.
 
+The optional `monotone_gentle_lift` preset grows the Hessian shift more gently (`perturb_inc_fact=1.5`, `perturb_inc_fact_first=2.0`). It starts at $\mu_0=10^{-3}$ and warm-starts lifted ranks at $\mu_0=10^{-5}$. On ADV $\ell_2$, it used 181 iterations for image 0 at radius 1 (target offset 1) and 114, 107 and 145 for image 1 at radius 0.5 (offsets 9, 5 and 6). The default used 238, 212, 194 and 200 iterations on those cases, respectively. On the first 10 ADV images at radius 1, both presets certified all 63 class solves attempted after PGD screening. Total iterations including retries fell from 21,069 to 13,623 (35%). A wall-time gain has yet to be established.
+
 ## Reproducing the paper
 
 ### Tightness curves
